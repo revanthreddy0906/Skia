@@ -37,8 +37,8 @@ def load_ebs() -> pd.DataFrame:
 
     Useful columns: tess_id, signal_id, bjd0, period, morph_coeff, prim_width_pf, sectors.
     Widths are in PHASE units: multiply by the period to get days.
-    The readme calls bjd0 "BJD", but the catalogue's live site shows values like 1602.8,
-    which is already BTJD. Check the CSV before converting.
+    bjd0 is already BTJD (values run from about 1322 to 2142), although the catalogue's
+    readme calls it "BJD". Do not subtract the offset from it.
     """
     return _cached_csv(EB_URL, "tess_ebs.csv")
 
@@ -54,8 +54,8 @@ def select_targets(toi: pd.DataFrame, ebs: pd.DataFrame, n_each: int = 50) -> pd
       3. Keep periods below about 13 days, so one sector shows at least two dips.
       4. Keep one signal per star, and make sure no star is in both groups.
          What should happen to a TOI false positive that is also in the EB catalogue?
-      5. Convert units: hours to days, and epochs to BTJD (config.BTJD_OFFSET).
-         TOI epochs are full BJD. Look at ebs["bjd0"] before you subtract anything.
+      5. Convert units: hours to days, and TOI epochs from BJD to BTJD
+         (config.BTJD_OFFSET). EB epochs are already BTJD.
       6. Sample with a fixed random_state, so everyone gets the same stars.
     """
     raise NotImplementedError("Fill in select_targets() in src/skia/catalogs.py")
