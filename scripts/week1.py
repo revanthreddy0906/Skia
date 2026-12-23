@@ -1,7 +1,7 @@
 """Week 1, in three steps. Run them in order, on Kaggle.
 
     python scripts/week1.py catalogs     fetch the two label tables (small)
-    python scripts/week1.py download     fetch the 100 stars, deleting raw files as it goes
+    python scripts/week1.py download     fetch the 100 stars, keeping a small extract of each
     python scripts/week1.py plot TIC     three-panel figure for one star
 """
 
@@ -28,18 +28,20 @@ def run_download(allow_local: bool):
 
     targets = catalogs.select_targets(catalogs.load_toi(), catalogs.load_ebs())
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    targets.to_csv(TARGETS, index=False)
-    missing, failed = [], []
-    for i, tic in enumerate(targets["tic"], 1):
+    sectors, missing, failed = [], [], []
+    for i, star in enumerate(targets.itertuples(), 1):
         try:
-            path = fetch_star(int(tic), allow_local=allow_local)
+            lc = fetch_star(star.tic, near_btjd=star.t0_btjd, allow_local=allow_local)
         except (OSError, ValueError) as err:  # one bad star should not stop the run
-            failed.append(int(tic))
-            print(f"[{i}/{len(targets)}] TIC {tic}: failed, {err}")
+            failed.append(star.tic)
+            print(f"[{i}/{len(targets)}] TIC {star.tic}: failed, {err}")
+            sectors.append(None)
             continue
-        if path is None:
-            missing.append(int(tic))
-        print(f"[{i}/{len(targets)}] TIC {tic}: {path or 'no 2-minute data'}")
+        sectors.append(lc["sector"] if lc else None)
+        if lc is None:
+            missing.append(star.tic)
+        print(f"[{i}/{len(targets)}] TIC {star.tic}: {'sector ' + str(lc['sector']) if lc else 'no 2-minute data'}")
+    targets.assign(sector=pd.array(sectors, dtype="Int64")).to_csv(TARGETS, index=False)
     print(f"\nNo 2-minute data: {missing}\nFailed, run again to retry: {failed}")
 
 
@@ -48,7 +50,7 @@ def run_plot(tic: int):
 
     targets = pd.read_csv(TARGETS).set_index("tic")
     star = targets.loc[tic]
-    print(plot_star(tic, star.period_d, star.t0_btjd, star.dur_d, f"TIC {tic} ({star.group})"))
+    print(plot_star(tic, int(star.sector), star.period_d, star.t0_btjd, star.dur_d, f"TIC {tic} ({star.group})"))
 
 
 if __name__ == "__main__":

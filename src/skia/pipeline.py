@@ -1,0 +1,201 @@
+"""The whole pipeline for one star: light curve in, classified signals out.
+
+Everything returned is plain JSON, so the app can store it and send it as is.
+"""
+
+import csv
+import io
+from functools import lru_cache
+
+import numpy as np
+
+from . import vetting
+from .centroid import difference_image
+from .config import CLASSES, MIN_SDE, MIN_SNR, MODEL_DIR
+from .preprocess import bin_time, clean, detrend, fold
+from .search import match_period, search
+from .views import N_LOCAL, make_example
+
+MODEL_FILE = "skia.pt"
+
+
+@lru_cache(maxsize=1)
+def load_model():
+    """The trained ensemble, or None when no checkpoint has been published yet."""
+    path = MODEL_DIR / MODEL_FILE
+    if not path.exists():
+        return None
+    from .train import Ensemble
+
+    return Ensemble.load(path)
+
+
+def _numbers(x, digits=6):
+    """Round for a smaller response, and turn NaN into null, which JSON needs."""
+    return [None if not np.isfinite(v) else round(float(v), digits) for v in np.asarray(x)]
+
+
+def _number(v, digits=6):
+    return round(float(v), digits) if v is not None and np.isfinite(v) else None
+
+
+def classify(example: dict) -> dict:
+    """Class probabilities from the model, or the rules alone when there is no model."""
+    rules = {"class": vetting.rule_based_class(example["named"]),
+             "checks": vetting.checks(example["named"])}
+    model = load_model()
+    if model is None:
+        return {"method": "rules", "class": rules["class"], "probabilities": None,
+                "spread": None, "rules": rules}
+    views = {k: v[None] for k, v in example["views"].items()}
+    probs, spread = model.predict(views, example["scalars"][None])
+    return {
+        "method": "model", "class": CLASSES[int(probs[0].argmax())],
+        "probabilities": dict(zip(CLASSES, _numbers(probs[0], 4))),
+        "spread": dict(zip(CLASSES, _numbers(spread[0], 4))), "rules": rules,
+    }
+
+
+def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=lambda _: None) -> dict:
+    """Search one light curve, then classify and measure every signal.
+
+    `fetch_pixels` is a function returning the target pixel file's bytes. When given, the
+    difference-image test runs on the strongest signal.
+    """
+    progress("Cleaning and detrending")
+    time, flux = clean(lc["time"], lc["pdcsap_flux"])
+    flat, trend = detrend(time, flux, 0.25, return_trend=True)
+    progress("Searching for periodic dips")
+    signals, spectrum = search(time, flat, max_signals=max_signals)
+
+    results = []
+    for i, signal in enumerate(signals, 1):
+        progress(f"Classifying signal {i} of {len(signals)}")
+        try:
+            example = make_example(lc, signal.period_d, signal.t0_btjd, signal.dur_d)
+        except ValueError as err:
+            results.append({"ephemeris": _ephemeris(signal), "error": str(err)})
+            continue
+        entry = {
+            "ephemeris": _ephemeris(signal), "significant": bool(signal.snr >= MIN_SNR),
+            "classification": classify(example),
+            "centroid": {k: _number(example["centroid"].get(k), 4)
+                         for k in ("offset_px", "offset_sigma", "error_px")},
+            "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),
+            "folded": _folded(example, signal), "fit": None, "fit_error": None, "pixels": None,
+        }
+        if fit and entry["classification"]["class"] == "transit":
+            progress(f"Fitting a transit model to signal {i}")
+            try:
+                from .transit_fit import fit_transit
+
+                entry["fit"] = fit_transit(example["time"], example["flat"], signal.period_d,
+                                           signal.t0_btjd, signal.dur_d)
+            except ValueError as err:
+                entry["fit_error"] = str(err)
+        if fetch_pixels and i == 1:
+            progress("Checking the pixels")
+            try:
+                entry["pixels"] = _clean_json(difference_image(
+                    fetch_pixels(), signal.period_d, signal.t0_btjd, signal.dur_d))
+            except (OSError, ValueError) as err:
+                entry["pixels"] = {"error": str(err)}
+        results.append(entry)
+
+    model = load_model()
+    t10, f10, _ = bin_time(time, flux, 10 / 1440)
+    _, flat10, _ = bin_time(time, flat, 10 / 1440)
+    _, trend10, _ = bin_time(time, trend, 10 / 1440)
+    return {
+        "star": {k: _number(lc.get(k), 4) for k in ("tmag", "teff", "logg", "radius", "ra", "dec")}
+        | {"tic": lc.get("tic"), "sector": lc.get("sector")},
+        "signals": results, "min_sde": MIN_SDE, "min_snr": MIN_SNR,
+        "model": None if model is None else {"arch": model.arch, "networks": len(model.models)},
+        "light_curve": {
+            "time": _numbers(t10, 4), "flux": _numbers(f10), "trend": _numbers(trend10),
+            "flat": _numbers(flat10), "momentum_dumps": _numbers(np.unique(np.round(lc["momentum_dumps"], 2)), 2),
+        },
+        "periodogram": _thin(spectrum),
+    }
+
+
+def _ephemeris(s) -> dict:
+    return {k: _number(v, 6) if k != "n_transits" else int(v) for k, v in s.as_dict().items()}
+
+
+def _clean_json(d):
+    if isinstance(d, dict):
+        return {k: _clean_json(v) for k, v in d.items()}
+    if isinstance(d, list):
+        return [_clean_json(v) for v in d]
+    return _number(d, 4) if isinstance(d, float) else d
+
+
+def _folded(example, signal) -> dict:
+    """Folded points near the dip, plus the binned views the page plots."""
+    phase, flat = example["phase"], example["flat"]
+    wide = min(4 * signal.dur_d, signal.period_d / 2)
+    near = np.flatnonzero(np.abs(phase) < wide)
+    near = near[:: max(len(near) // 1500, 1)]
+    depth = signal.depth if signal.depth > 0 else 1e-6
+
+    def unscale(view):  # back from "dip = -1" to relative flux
+        size = 1 - example["local_min"]
+        return _numbers(1 + view[0] * size)
+
+    hours = np.linspace(-wide, wide, N_LOCAL + 1) * 24
+    # Second fold centred half a period away, on its own so a shallow eclipse is visible.
+    return {
+        "hours": _numbers(phase[near] * 24, 4), "flux": _numbers(flat[near]),
+        "bin_hours": _numbers((hours[:-1] + hours[1:]) / 2, 4),
+        **{name: unscale(example["views"][name]) for name in ("local", "secondary", "odd", "even")},
+        # The network's centroid input, turned back into pixels.
+        "centroid_px": [_numbers(3 * np.arctanh(np.clip(v, -0.99, 0.99)), 3)
+                        for v in example["views"]["centroid"]],
+        "depth": _number(depth),
+    }
+
+
+def _thin(spectrum, n=1500):
+    """Keep the highest point in each of n slices, so no peak disappears."""
+    if spectrum is None:
+        return None
+    order = np.argsort(spectrum["period"])
+    period, power = spectrum["period"][order], spectrum["power"][order]
+    keep = [chunk[np.argmax(power[chunk])]
+            for chunk in np.array_split(np.arange(len(period)), min(n, len(period)))]
+    return {"period": _numbers(period[keep], 5), "power": _numbers(power[keep], 3)}
+
+
+def read_csv(raw: bytes) -> dict:
+    """An uploaded light curve: a header with `time` and `flux` columns, time in days."""
+    try:
+        rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
+    except (UnicodeDecodeError, csv.Error) as err:
+        raise ValueError("That file is not a readable CSV") from err
+    names = {k.strip().lower(): k for k in (rows[0] if rows else {}) if k}
+    if "time" not in names or "flux" not in names:
+        raise ValueError("The CSV needs a header row with 'time' and 'flux' columns")
+
+    def number(text):
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            return np.nan
+
+    time = np.array([number(r[names["time"]]) for r in rows])
+    flux = np.array([number(r[names["flux"]]) for r in rows])
+    ok = np.isfinite(time) & np.isfinite(flux)
+    time, flux = time[ok], flux[ok]
+    if len(time) < 500:
+        raise ValueError("Too few points: at least 500 rows are needed")
+    if not 5 <= np.ptp(time) <= 60:
+        raise ValueError("The light curve must cover 5 to 60 days, with time in days")
+    order = np.argsort(time)
+    blank = np.full(len(time), np.nan)
+    return {
+        "tic": None, "sector": None, "time": time[order], "pdcsap_flux": flux[order],
+        "centroid_col": blank, "centroid_row": blank, "pos_corr_col": blank,
+        "pos_corr_row": blank, "momentum_dumps": np.array([]), "crowdsap": 1.0,
+        **{k: np.nan for k in ("tmag", "teff", "logg", "radius", "ra", "dec")},
+    }

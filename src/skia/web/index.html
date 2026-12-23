@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skia: planets by their shadows</title>
+<meta name="description" content="Search a star's light for repeating dips and find out what causes them.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%23f3b94d'/><circle cx='21' cy='18' r='5' fill='%231c2140'/></svg>">
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="style.css">
+<script src="vendor/uPlot.iife.min.js" defer></script>
+<script src="app.js" type="module"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="#/">Skia</a>
+  <nav aria-label="Main">
+    <a href="#/">Search</a>
+    <a href="#/sandbox">Hide a planet</a>
+    <a href="#/results">How well it works</a>
+  </nav>
+</header>
+<main id="main" tabindex="-1"></main>
+<footer>
+  <p>Skia reports candidates, not discoveries. Confirming a planet takes follow-up observations.</p>
+  <p>Light curves: NASA's TESS mission, from MAST. Labels: NASA Exoplanet Archive, ExoFOP, and the
+  TESS eclipsing binary catalogue (Prša et al. 2022).</p>
+</footer>
+<noscript>Skia needs JavaScript to draw its charts.</noscript>
+</body>
+</html>

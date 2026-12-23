@@ -1,10 +1,10 @@
 [project]
 name = "skia-exoplanets"
 version = "0.1.0"
-description = "Find and classify periodic dips in TESS light curves (BAH 2026, problem 7)"
+description = "Find and classify repeating dips in TESS light curves (BAH 2026, problem 7)"
 readme = "README.md"
 requires-python = ">=3.11"
-# Light set: enough to edit code, run tests and plot processed files on a laptop.
+# Light set: enough to edit code, pick targets and plot processed files on a laptop.
 dependencies = [
     "numpy>=1.26",
     "pandas>=2.2,<3",
@@ -12,14 +12,36 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Only needed where light curves are downloaded and detrended (Kaggle).
+# Download, detrend and search light curves (Kaggle, and the app).
 data = [
-    "lightkurve>=2.5",
+    "astropy>=6",
+    "scipy>=1.11",
+    "transitleastsquares>=1.32",
     "wotan>=1.10",
+]
+# Train and run the classifiers.
+ml = [
+    "huggingface-hub>=0.23",
+    "joblib>=1.3",
+    "pyarrow>=15",
+    "scikit-learn>=1.4",
+    "torch>=2.2",
+]
+# Transit model fits with uncertainties.
+fit = [
+    "batman-package>=2.4.9",
+    "emcee>=3.1",
+]
+# The web app.
+app = [
+    "fastapi>=0.110",
+    "python-multipart>=0.0.9",
+    "uvicorn>=0.29",
 ]
 
 [dependency-groups]
 dev = [
+    "httpx>=0.27",
     "kaggle>=2.2.6",
     "pytest>=8",
 ]

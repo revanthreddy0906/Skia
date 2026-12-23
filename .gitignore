@@ -1,18 +1,20 @@
 # Data: raw and processed files never go to GitHub
-data/raw/
-data/catalogs/
-data/lightcurves/
-data/views/
+data/*
+!data/labels.csv
+!data/splits.json
 *.fits
 *.fits.gz
 *.npz
 *.parquet
-# data/labels.csv and data/splits.json ARE tracked (added in week 2)
 
 # Generated plots and model weights
 outputs/
 *.pt
 *.safetensors
+*.joblib
+# The published model IS tracked, so that a fresh clone can predict (about 3 MB)
+!models/skia.pt
+models/kepler_*.pt
 
 # Python
 .venv/

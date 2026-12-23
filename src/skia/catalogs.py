@@ -1,8 +1,25 @@
-"""Fetch the two label catalogues and pick the week 1 stars."""
+"""Fetch the label catalogues, pick the week 1 stars and build the four-class label table.
 
+Where each label comes from:
+
+    transit   TOI table, disposition CP or KP (confirmed or known planet)
+    eclipse   TESS eclipsing binary catalogue, or a TOI false positive whose follow-up
+              notes say the target itself is an eclipsing or spectroscopic binary
+    blend     TOI false positive whose follow-up notes say the dips are on a NEARBY or
+              BACKGROUND star (NEB, BEB)
+    other     TOI false alarms, and the strongest "dip" found on stars in neither
+              catalogue (noise, spots, systematics)
+
+Blend labels come from follow-up observers, not from a cut on the TESS centroid. The model
+sees the centroid as an input, so labelling with it too would be circular.
+"""
+
+import re
+
+import numpy as np
 import pandas as pd
 
-from .config import CATALOG_DIR
+from .config import BTJD_OFFSET, CATALOG_DIR, MAX_PERIOD_D, MIN_PERIOD_D
 
 TOI_URL = (
     "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query="
@@ -12,6 +29,11 @@ EB_URL = (
     "https://archive.stsci.edu/hlsps/tess-ebs/"
     "hlsp_tess-ebs_tess_lcf-ffi_s0001-s0026_tess_v1.0_cat.csv"
 )
+# Same objects as the TOI table, plus the free-text follow-up comments.
+EXOFOP_URL = "https://exofop.ipac.caltech.edu/tess/download_toi.php?sort=toi&output=csv"
+
+SEED = 7
+LABEL_COLUMNS = ["tic", "signal", "period_d", "t0_btjd", "dur_d", "depth_ppm", "label", "source"]
 
 
 def _cached_csv(url: str, name: str) -> pd.DataFrame:
@@ -43,19 +65,141 @@ def load_ebs() -> pd.DataFrame:
     return _cached_csv(EB_URL, "tess_ebs.csv")
 
 
+def load_comments() -> pd.DataFrame:
+    """TOI number and follow-up comment, from ExoFOP."""
+    df = _cached_csv(EXOFOP_URL, "exofop_toi.csv")
+    names = {c.lower().strip(): c for c in df.columns}
+    comment = names.get("comments") or names.get("public comment") or names.get("comment")
+    if "toi" not in names or comment is None:
+        raise ValueError(f"ExoFOP changed its columns. It now has: {list(df.columns)}")
+    return pd.DataFrame({"toi": df[names["toi"]].astype(float), "comment": df[comment].fillna("")})
+
+
+def _tidy_toi(toi: pd.DataFrame) -> pd.DataFrame:
+    return pd.DataFrame({
+        "tic": toi["tid"].astype("int64"),
+        "signal": "TOI-" + toi["toi"].astype(str),
+        "toi": toi["toi"].astype(float),
+        "period_d": toi["pl_orbper"],
+        "t0_btjd": toi["pl_tranmid"] - BTJD_OFFSET,
+        "dur_d": toi["pl_trandurh"] / 24,
+        "depth_ppm": toi["pl_trandep"],
+        "disp": toi["tfopwg_disp"],
+    })
+
+
+def _tidy_ebs(ebs: pd.DataFrame) -> pd.DataFrame:
+    return pd.DataFrame({
+        "tic": ebs["tess_id"].astype("int64"),
+        "signal": "EB-" + ebs["tess_id"].astype(str) + "-" + ebs["signal_id"].astype(str),
+        "period_d": ebs["period"],
+        "t0_btjd": ebs["bjd0"],
+        "dur_d": ebs["prim_width_pf"] * ebs["period"],
+    })
+
+
+def _usable(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep signals with a full ephemeris that one 27-day sector can show twice."""
+    ok = np.isfinite(df[["period_d", "t0_btjd", "dur_d"]]).all(axis=1)
+    ok &= df["period_d"].between(MIN_PERIOD_D, MAX_PERIOD_D)
+    ok &= (df["dur_d"] > 0) & (df["dur_d"] < 0.5 * df["period_d"])
+    return df[ok]
+
+
 def select_targets(toi: pd.DataFrame, ebs: pd.DataFrame, n_each: int = 50) -> pd.DataFrame:
-    """Pick the week 1 stars: n_each TOIs and n_each eclipsing binaries.
+    """Pick the week 1 stars: n_each TOIs (half planets, half not) and n_each binaries.
 
     Return columns: tic, period_d, t0_btjd, dur_d, group ("toi_planet", "toi_fp" or "eb").
-
-    TODO (you):
-      1. TOIs: keep CP/KP as toi_planet and FP/FA as toi_fp. Drop PC/APC. Take some of each.
-      2. Drop rows with a missing or zero period, epoch or duration.
-      3. Keep periods below about 13 days, so one sector shows at least two dips.
-      4. Keep one signal per star, and make sure no star is in both groups.
-         What should happen to a TOI false positive that is also in the EB catalogue?
-      5. Convert units: hours to days, and TOI epochs from BJD to BTJD
-         (config.BTJD_OFFSET). EB epochs are already BTJD.
-      6. Sample with a fixed random_state, so everyone gets the same stars.
+    A star in both catalogues is left out: its two labels may be about different signals.
     """
-    raise NotImplementedError("Fill in select_targets() in src/skia/catalogs.py")
+    t, e = _tidy_toi(toi), _tidy_ebs(ebs)
+    both = set(t["tic"]) & set(e["tic"])
+    t, e = _usable(t[~t["tic"].isin(both)]), _usable(e[~e["tic"].isin(both)])
+    n_planets = n_each - n_each // 2
+    groups = [
+        ("toi_planet", t[t["disp"].isin(["CP", "KP"])], n_planets),
+        ("toi_fp", t[t["disp"].isin(["FP", "FA"])], n_each // 2),
+        ("eb", e, n_each),
+    ]
+    picked, used = [], set()
+    for group, rows, n in groups:
+        rows = rows[~rows["tic"].isin(used)].drop_duplicates("tic")
+        rows = rows.sample(min(n, len(rows)), random_state=SEED).assign(group=group)
+        used |= set(rows["tic"])
+        picked.append(rows)
+    columns = ["tic", "period_d", "t0_btjd", "dur_d", "group"]
+    return pd.concat(picked)[columns].reset_index(drop=True)
+
+
+_NEGATED = r"(?:no|not|without|cleared? (?:of|for)|rul(?:e|ed|es|ing) out)\s+(?:an?\s+|any\s+|all\s+)?"
+_NEARBY = (
+    r"\bN(?:P?C)?EBs?\b|\bBEBs?\b|\bNPCs?\b"
+    r"|(?:nearby|neighbou?r(?:ing)?|background|blended)\s+(?:EB|eclipsing)"
+    r"|off[- ]target|event (?:is )?on (?:TIC|nearby|neighbou?r)"
+)
+_ON_TARGET = r"\bSB[123]\b|\bEBs?\b|eclipsing binar"
+
+
+def read_comment(comment: str) -> str | None:
+    """'blend', 'eclipse' or None, from one follow-up comment on a false positive.
+
+    "Centroid offset" on its own is ignored on purpose: that is a judgement from the same
+    TESS pixels the model sees. HEB (a binary bound to the target) and comments that
+    match both classes are ambiguous, so they give None.
+    """
+    text = re.sub(_NEGATED + r"(?:" + _NEARBY + "|" + _ON_TARGET + ")", " ", comment, flags=re.I)
+    if re.search(r"\bHEBs?\b|hierarchical", text, re.I):
+        return None
+    nearby = re.search(_NEARBY, text, re.I)
+    rest = re.sub(_NEARBY + r"\w*(?:\s+binar\w+)?", " ", text, flags=re.I)
+    on_target = re.search(_ON_TARGET, rest, re.I)
+    if bool(nearby) == bool(on_target):
+        return None
+    return "blend" if nearby else "eclipse"
+
+
+def build_labels(toi, ebs, comments, quiet_tics=(), max_per_class: int = 800) -> pd.DataFrame:
+    """The full label table, one row per signal.
+
+    `label` is one of config.CLASSES, or "fp_unspecified" for a false positive nobody has
+    explained. Those are never trained on, but they are a fair test: the model should not
+    call them planets. Quiet stars have no ephemeris, because their "dip" comes from our
+    own search later.
+    """
+    t = _tidy_toi(toi).merge(comments, on="toi", how="left")
+    e = _tidy_ebs(ebs)
+    t["comment"] = t["comment"].fillna("")
+
+    rows = []
+    planets = t[t["disp"].isin(["CP", "KP"])]
+    rows.append(planets.assign(label="transit", source="toi_" + planets["disp"].str.lower()))
+
+    fps = t[t["disp"] == "FP"].copy()
+    fps["label"] = fps["comment"].map(read_comment)
+    fps["source"] = np.where(fps["label"].isna(), "toi_fp", "toi_fp_comment")
+    # A false positive at the same period (or its half or double) as a catalogued binary.
+    eb_periods = e.dropna(subset=["period_d"]).groupby("tic")["period_d"].apply(list).to_dict()
+    for i, row in fps[fps["label"].isna()].iterrows():
+        for p in eb_periods.get(row["tic"], []):
+            if any(abs(row["period_d"] / (p * r) - 1) < 0.01 for r in (0.5, 1, 2)):
+                fps.loc[i, ["label", "source"]] = ["eclipse", "toi_fp_in_eb_catalogue"]
+    fps["label"] = fps["label"].fillna("fp_unspecified")
+    rows.append(fps)
+    rows.append(t[t["disp"] == "FA"].assign(label="other", source="toi_fa"))
+
+    # Binaries that are also TOIs are already handled above, or still undecided.
+    rows.append(e[~e["tic"].isin(set(t["tic"]))].assign(label="eclipse", source="eb_catalogue"))
+    known = _usable(pd.concat(rows, ignore_index=True)).drop_duplicates(["tic", "signal"])
+
+    capped = [g.sample(min(len(g), max_per_class), random_state=SEED)
+              for _, g in known.groupby("label")]
+    in_catalogue = set(t["tic"]) | set(e["tic"])
+    quiet = [q for q in quiet_tics if q not in in_catalogue]
+    n_other = max_per_class - int((known["label"] == "other").sum())
+    quiet = pd.Series(sorted(quiet), dtype="int64")
+    quiet = quiet.sample(min(len(quiet), max(n_other, 0)), random_state=SEED)
+    capped.append(pd.DataFrame({
+        "tic": quiet, "signal": "quiet-" + quiet.astype(str), "period_d": np.nan,
+        "t0_btjd": np.nan, "dur_d": np.nan, "label": "other", "source": "quiet_star",
+    }))
+    return pd.concat(capped, ignore_index=True).reindex(columns=LABEL_COLUMNS)

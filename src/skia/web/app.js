@@ -1,0 +1,524 @@
+const main = document.querySelector("#main");
+const CLASSES = ["transit", "eclipse", "blend", "other"];
+const CLASS_TEXT = {
+  transit: "a transit: something planet-sized crossing this star",
+  eclipse: "an eclipse: two stars passing in front of each other",
+  blend: "a blend: a neighbouring star dimming, not this one",
+  other: "something else: starspots, noise or the spacecraft",
+};
+// Checked against the archive. Sectors are ones where the pipeline finds the signal.
+const KNOWN = [
+  { tic: 22529346, sector: 7, name: "WASP-121 b", text: "A hot Jupiter that circles its star every 31 hours." },
+  { tic: 410153553, sector: 1, name: "LHS 3844 b", text: "A rocky planet, 1.3 times Earth's size, with an 11-hour year." },
+  { tic: 261136679, sector: 1, name: "Pi Mensae c", text: "A small planet whose dip is only 0.03% deep." },
+  { tic: 199574208, sector: 16, name: "CM Draconis", text: "Not a planet: two red dwarfs eclipsing each other." },
+  { tic: 97700520, sector: 33, name: "TIC 97700520", text: "A former planet candidate, since ruled out by follow-up." },
+];
+
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const fmt = (v, digits = 3) => v == null || !isFinite(v) ? "unknown" : Number(v).toLocaleString("en", { maximumSignificantDigits: digits });
+const fixed = (v, n) => v == null ? "unknown" : Number(v).toFixed(n);
+
+let ticket = 0;          // changes on every navigation, so late answers are ignored
+let charts = [];
+
+async function api(path, options) {
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error("The Skia server is not reachable. Check that it is running."); }
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = body?.detail;
+    throw new Error(typeof detail === "string" ? detail : "The server refused that request.");
+  }
+  return body;
+}
+const post = (path, data) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+
+async function follow(started, mine) {
+  const { id } = await started;
+  for (let wait = 400; ; wait = Math.min(wait * 1.25, 2000)) {
+    const job = await api(`/api/jobs/${id}`);
+    if (mine !== ticket) return null;
+    if (job.status === "done") return job.result;
+    if (job.status === "failed") throw new Error(job.error);
+    const step = document.querySelector("#step");
+    if (step && step.textContent !== job.step) step.textContent = job.step;
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+
+function showWorking(title) {
+  main.innerHTML = `<div class="working">
+    <svg viewBox="0 0 220 110" aria-hidden="true"><circle cx="110" cy="55" r="48" fill="#f3b94d"/>
+    <g class="planet"><circle cx="110" cy="62" r="9" fill="${css("--ink")}"/></g></svg>
+    <h1>${esc(title)}</h1><p id="step" role="status">Starting</p>
+    <p class="soft">A new star takes up to a minute. Skia remembers it afterwards.</p></div>`;
+}
+function showError(err) {
+  main.innerHTML = `<div class="working"><h1>That did not work</h1><p class="error" role="alert">${esc(err.message)}</p>
+    <a href="#/">Search another star</a></div>`;
+}
+
+/* ---------- Drawing the star ---------- */
+
+function starColour(teff) {
+  // Rough colour of a star by temperature, eased towards what reads well on white.
+  const stops = [[2800, [226, 104, 62]], [4000, [238, 148, 70]], [5300, [243, 185, 77]], [6500, [247, 214, 130]], [9000, [176, 204, 244]]];
+  if (!teff) return "rgb(243,185,77)";
+  if (teff <= stops[0][0]) return `rgb(${stops[0][1]})`;
+  for (let i = 1; i < stops.length; i++) {
+    const [t1, c1] = stops[i], [t0, c0] = stops[i - 1];
+    if (teff <= t1) return `rgb(${c0.map((c, k) => Math.round(c + (c1[k] - c) * (teff - t0) / (t1 - t0)))})`;
+  }
+  return `rgb(${stops.at(-1)[1]})`;
+}
+
+/** A star with a planet drawn to scale. Returns { svg, place(x) }, x in star radii. */
+function starScene({ rp, b = 0, teff, size = 320, height = 250, label }) {
+  const r = 84, cx = size / 2, cy = height / 2;
+  const svg = `<svg viewBox="0 0 ${size} ${height}" role="img" aria-label="${esc(label)}">
+    <defs><radialGradient id="disc"><stop offset="0" stop-color="${starColour(teff)}"/>
+      <stop offset=".75" stop-color="${starColour(teff)}"/><stop offset="1" stop-color="${starColour(teff ? teff * .78 : 4300)}"/></radialGradient></defs>
+    <line x1="0" x2="${size}" y1="${cy + b * r}" y2="${cy + b * r}" stroke="${css("--line")}" stroke-width="1.5"/>
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#disc)"/>
+    <circle class="body" cx="${cx}" cy="${cy + b * r}" r="${Math.max(rp * r, 1.2)}" fill="${css("--ink")}"/></svg>`;
+  return { svg, attach: (root) => {
+    const body = root.querySelector(".body");
+    const edge = size / 2 / r;
+    return (x) => body.setAttribute("cx", cx + Math.max(-edge, Math.min(edge, x)) * r);
+  } };
+}
+
+/* ---------- Charts ---------- */
+
+/** One chart. `series`: {data, colour, width|points, name}. x and y are plain arrays. */
+function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, marks = [], hline, read, onHover }) {
+  const ink = css("--soft"), grid = css("--sky");
+  const axis = { stroke: ink, font: "13px Atkinson, sans-serif", labelFont: "13px Atkinson, sans-serif", labelSize: 22,
+    grid: { stroke: grid, width: 1 }, ticks: { stroke: css("--line"), size: 5, width: 1 } };
+  const make = () => new uPlot({
+    width: el.clientWidth, height,
+    cursor: { y: false, points: { show: false }, drag: { x: true, y: false } },
+    scales: { x: { time: false, ...(xRange && { range: (u, a, z) => u._zoomed ? [a, z] : xRange }) }, y: yRange ? { range: yRange } : {} },
+    axes: [{ ...axis, label: xLabel }, { ...axis, label: yLabel, size: 62 }],
+    series: [{}, ...series.map((s) => ({
+      stroke: s.colour, width: s.points ? 0 : s.width ?? 2, spanGaps: false,
+      ...(s.points && { paths: () => null }),
+      points: { show: !!s.points, size: s.points || 0, fill: s.colour, width: 0 },
+    }))],
+    hooks: {
+      setSelect: [(u) => { u._zoomed = u.select.width > 0; }],
+      draw: [(u) => {
+        const { ctx, bbox } = u;
+        ctx.save();
+        ctx.strokeStyle = css("--soft"); ctx.lineWidth = devicePixelRatio;
+        for (const m of marks) {
+          const px = u.valToPos(m, "x", true);
+          if (px < bbox.left || px > bbox.left + bbox.width) continue;
+          ctx.beginPath(); ctx.moveTo(px, bbox.top + bbox.height); ctx.lineTo(px, bbox.top + bbox.height - 9 * devicePixelRatio); ctx.stroke();
+        }
+        if (hline != null) {
+          const py = u.valToPos(hline, "y", true);
+          ctx.setLineDash([5 * devicePixelRatio, 4 * devicePixelRatio]);
+          ctx.beginPath(); ctx.moveTo(bbox.left, py); ctx.lineTo(bbox.left + bbox.width, py); ctx.stroke();
+        }
+        ctx.restore();
+      }],
+      setCursor: [(u) => {
+        const i = u.cursor.idx;
+        const value = i == null || u.cursor.left < 0 ? null : i;
+        const out = el.parentElement.querySelector(".readout");
+        if (out && read) out.textContent = value == null ? "" : read(value);
+        onHover?.(value == null ? null : u.posToVal(u.cursor.left, "x"));
+      }],
+    },
+  }, [x, ...series.map((s) => s.data)], el);
+  const plot = make();
+  const watch = new ResizeObserver(() => el.clientWidth && plot.setSize({ width: el.clientWidth, height }));
+  watch.observe(el);
+  charts.push(() => { watch.disconnect(); plot.destroy(); });
+}
+function clearCharts() { charts.forEach((f) => f()); charts = []; }
+
+/** Break lines where nothing was recorded for half a day or more. */
+function withGaps(lc) {
+  const out = { time: [], flux: [], trend: [], flat: [] };
+  lc.time.forEach((t, i) => {
+    if (i && t - lc.time[i - 1] > 0.5) { out.time.push(t - 0.01); for (const k of ["flux", "trend", "flat"]) out[k].push(null); }
+    for (const k in out) out[k].push(lc[k][i]);
+  });
+  return { ...lc, ...out };
+}
+const dimming = (flux) => flux.map((f) => f == null ? null : (f - 1) * 100);
+
+/** uPlot needs sorted x and one shared x array: merge points and lines onto one axis. */
+function merge(...sets) {
+  const xs = [...new Set(sets.flatMap((s) => s.x))].sort((a, b) => a - b);
+  const at = new Map(xs.map((v, i) => [v, i]));
+  return { x: xs, ys: sets.map((s) => {
+    const y = new Array(xs.length).fill(undefined);   // undefined: joined across, null: a gap
+    s.x.forEach((v, i) => { y[at.get(v)] = s.y[i]; });
+    return y;
+  }) };
+}
+
+/* ---------- Pages ---------- */
+
+function home() {
+  // The dip of WASP-121 b as TESS measured it in sector 7 (binned), so the hero is real data.
+  const dip = HERO, W = 440, top = 250, deep = 95;
+  const px = (h) => W / 2 + h / 4.4 * (W / 2), py = (f) => top + (-f / 1.75) * deep;
+  const k = W / 2 / 4.4, r = k * 1.43 / 1.122;   // same hours scale as the curve: first to last touch is 2.86 hours
+  main.innerHTML = `
+  <section class="hero">
+    <div class="hero-text">
+      <h1>Find planets by the shadows they cast</h1>
+      <p>When a planet crosses its star, the star dims a little, again and again. Skia searches a star's
+      light for those repeating dips and works out what causes them: a planet, a pair of stars, a
+      neighbour in the same pixel, or noise.</p>
+      <form class="search">
+        <label class="field"><span>Star number (TIC)</span>
+          <input type="text" name="tic" inputmode="numeric" placeholder="22529346" autocomplete="off" required></label>
+        <button class="button">Find its sectors</button>
+      </form>
+      <div id="sectors" aria-live="polite"></div>
+      <p class="soft">Or <button class="link" id="pick" type="button">upload your own light curve</button>, a CSV with time (in days) and flux columns.
+        <input type="file" id="file" accept=".csv,text/csv" hidden></p>
+    </div>
+    <figure>
+      <svg viewBox="0 0 ${W} 370" role="img" aria-label="A planet crossing its star, above the dip in light it causes">
+        <defs><radialGradient id="sun"><stop offset="0" stop-color="#f7d582"/><stop offset=".75" stop-color="#f5c968"/><stop offset="1" stop-color="#eda93f"/></radialGradient></defs>
+        <circle cx="${W / 2}" cy="110" r="${r}" fill="url(#sun)"/>
+        ${dip.map(([h, f]) => `<circle cx="${px(h).toFixed(1)}" cy="${py(f).toFixed(1)}" r="2.6" fill="${css("--ink")}" opacity=".32"/>`).join("")}
+        <line id="now" y1="110" y2="350" stroke="${css("--ink")}" stroke-width="1" opacity=".35"/>
+        <circle id="planet" cy="116" r="${(0.122 * r).toFixed(1)}" fill="${css("--ink")}"/>
+        <circle id="dot" r="5.5" fill="${css("--umbra")}"/>
+      </svg>
+      <figcaption>WASP-121 b, drawn to scale over the light TESS recorded. Move along the curve to move the planet.</figcaption>
+    </figure>
+  </section>
+  <section class="known"><h2>Stars to try</h2><ul>${KNOWN.map((s) => `<li><a href="#/star/${s.tic}/${s.sector}">
+    <strong>${s.name}</strong><span>${s.text}</span><span class="soft num">TIC ${s.tic}, sector ${s.sector}</span></a></li>`).join("")}</ul></section>`;
+
+  const figure = main.querySelector(".hero svg");
+  const [planet, dot, now] = ["planet", "dot", "now"].map((i) => figure.querySelector("#" + i));
+  const place = (h) => {
+    h = Math.max(-4.3, Math.min(4.3, h));
+    const near = dip.reduce((a, d) => Math.abs(d[0] - h) < Math.abs(a[0] - h) ? d : a);
+    planet.setAttribute("cx", W / 2 + h * k);
+    dot.setAttribute("cx", px(h)); dot.setAttribute("cy", py(near[1]));
+    now.setAttribute("x1", px(h)); now.setAttribute("x2", px(h));
+  };
+  let touched = false;
+  figure.addEventListener("pointermove", (e) => {
+    touched = true;
+    const box = figure.getBoundingClientRect();
+    place(((e.clientX - box.left) / box.width * W - W / 2) / (W / 2) * 4.4);
+  });
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) place(-0.5);
+  else {
+    const begin = performance.now();
+    const step = (t) => {               // one crossing on arrival, then still
+      const f = Math.min((t - begin) / 3800, 1);
+      if (touched || !planet.isConnected) return;
+      place(-4 + 3.6 * (1 - (1 - f) ** 3));
+      if (f < 1) requestAnimationFrame(step);
+    };
+    place(-4); requestAnimationFrame(step);
+  }
+
+  const out = main.querySelector("#sectors");
+  main.querySelector("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tic = e.target.tic.value.replace(/\D/g, ""), button = e.target.querySelector("button"), mine = ticket;
+    if (!tic) { out.innerHTML = `<p class="error">Enter the star's TIC number, digits only.</p>`; return; }
+    button.disabled = true; out.innerHTML = `<p class="soft">Looking through NASA's archive</p>`;
+    try {
+      const { sectors } = await api(`/api/stars/${tic}/sectors`);
+      if (mine !== ticket) return;
+      out.innerHTML = sectors.length
+        ? `<p>TESS watched this star in ${sectors.length} sector${sectors.length > 1 ? "s" : ""}, about 27 days each. Choose one to search.</p>
+           <div class="sectors">${sectors.map((s) => `<button type="button" data-s="${s}">${s}</button>`).join("")}</div>`
+        : `<p class="error">TESS has no 2-minute data for TIC ${tic}. Check the number, or try a star from the list below.</p>`;
+      out.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => { location.hash = `#/star/${tic}/${b.dataset.s}`; }));
+    } catch (err) { out.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
+    button.disabled = false;
+  });
+  const file = main.querySelector("#file");
+  main.querySelector("#pick").addEventListener("click", () => file.click());
+  file.addEventListener("change", async () => {
+    if (!file.files[0]) return;
+    const data = new FormData(), name = file.files[0].name, mine = ++ticket;
+    data.append("file", file.files[0]);
+    showWorking(`Searching ${name}`);
+    try { const r = await follow(api("/api/upload", { method: "POST", body: data }), mine); if (r) result(r, name); }
+    catch (err) { if (mine === ticket) showError(err); }
+  });
+}
+
+async function star(tic, sector, pixels = false) {
+  const mine = ticket;
+  showWorking(`Searching TIC ${tic}`);
+  try {
+    const r = await follow(post("/api/analyze", { tic: +tic, sector: +sector, pixels }), mine);
+    if (r) result(r, `TIC ${tic}, sector ${sector}`, () => star(tic, sector, true));
+  } catch (err) { if (mine === ticket) showError(err); }
+}
+
+function verdict(r) {
+  const good = r.signals.filter((s) => s.classification);
+  if (!good.length) return "No repeating dips stand out from the noise";
+  const n = good.length === 1 ? "One repeating dip" : `${good.length} repeating dips`;
+  const c = good[0].classification, p = c.probabilities?.[c.class];
+  const how = c.method === "rules" ? "consistent with" : p > 0.8 ? "very likely" : p > 0.5 ? "probably" : "possibly";
+  const what = { transit: "a transit", eclipse: "an eclipsing binary", blend: "a neighbouring star", other: "not a planet or eclipse" }[c.class];
+  return good.length === 1 ? `${n}, ${how} ${what}` : `${n}; the strongest is ${how} ${what}`;
+}
+
+function result(r, title, addPixels, extra = "") {
+  clearCharts();
+  const s = r.star;
+  const facts = [s.tmag && `magnitude ${fixed(s.tmag, 1)}`, s.teff && `${fmt(s.teff, 4)} K`, s.radius && `${fmt(s.radius, 3)} times the Sun's radius`].filter(Boolean);
+  const usable = r.signals.filter((x) => x.classification);
+  main.innerHTML = `<div class="result">
+    <header class="verdict"><p class="soft">${esc(title)}${facts.length ? `. Star: ${facts.join(", ")}.` : ""}</p><h1>${verdict(r)}</h1>${extra}
+      ${usable.length > 1 ? `<div class="tabs" role="tablist" aria-label="Signals">${usable.map((x, i) => `<button role="tab" aria-selected="${!i}" data-i="${i}">Every ${fmt(x.ephemeris.period_d, 4)} days</button>`).join("")}</div>` : ""}
+      ${r.signals.length > usable.length ? `<p class="soft">${r.signals.length - usable.length} further signal could not be judged from one sector.</p>` : ""}
+    </header>
+    <div id="signal"></div>
+    <section class="stack"><h2>The whole light curve</h2>
+      <div class="panel"><h3>As recorded</h3><div class="chart" id="raw"></div><p class="readout"></p>
+        <div class="legend"><span><i style="background:${css("--ink")}"></i>Brightness</span><span><i style="background:${css("--eclipse")}"></i>Slow trend, removed before searching</span>${r.light_curve.momentum_dumps.length ? "<span>Ticks at the bottom: thruster firings, which can fake a dip</span>" : ""}</div></div>
+      <div class="panel"><h3>With the slow trend removed</h3><div class="chart" id="flat"></div><p class="readout"></p></div>
+      <div class="panel"><h3>How well each period explains the dips</h3><div class="chart" id="power"></div><p class="readout"></p>
+        <p class="note">The dashed line is the detection threshold, SDE ${r.min_sde}. In pure random noise, about one star in a hundred would pass it.</p></div>
+      <p class="row"><button class="link" id="save" type="button">Download these results (JSON)</button>${addPixels && usable.length && !usable[0].pixels ? `<button class="link" id="px" type="button">Check the pixels too (50 MB download on the server)</button>` : ""}</p>
+    </section></div>`;
+
+  const lc = withGaps(r.light_curve);
+  chart(main.querySelector("#raw"), { x: lc.time, marks: lc.momentum_dumps, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
+    series: [{ data: dimming(lc.flux), colour: css("--ink"), points: 2.5 }, { data: dimming(lc.trend), colour: css("--eclipse"), width: 2 }],
+    read: (i) => lc.flux[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flux[i] - 1) * 100, 3)}%, trend ${fixed((lc.trend[i] - 1) * 100, 3)}%` });
+  chart(main.querySelector("#flat"), { x: lc.time, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
+    series: [{ data: dimming(lc.flat), colour: css("--ink"), points: 2.5 }],
+    read: (i) => lc.flat[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flat[i] - 1) * 100, 3)}%` });
+  const pg = r.periodogram;
+  if (pg) chart(main.querySelector("#power"), { x: pg.period, xLabel: "Period (days)", yLabel: "Strength (SDE)", height: 210, hline: r.min_sde,
+    series: [{ data: pg.power, colour: css("--ink"), width: 1.5 }], read: (i) => `${fixed(pg.period[i], 4)} days: ${fixed(pg.power[i], 1)}` });
+
+  main.querySelector("#save").addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(r)], { type: "application/json" }));
+    a.download = `skia-${title.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  main.querySelector("#px")?.addEventListener("click", addPixels);
+
+  const shared = charts; charts = [];
+  let own = [];
+  const show = (i) => {
+    own.forEach((f) => f()); charts = [];
+    if (usable[i]) signal(main.querySelector("#signal"), usable[i], r);
+    own = charts; charts = [...shared, ...own];
+  };
+  show(0);
+  main.querySelectorAll("[role=tab]").forEach((b) => b.addEventListener("click", () => {
+    main.querySelectorAll("[role=tab]").forEach((o) => o.setAttribute("aria-selected", o === b));
+    show(+b.dataset.i);
+  }));
+  scrollTo(0, 0); main.focus({ preventScroll: true });
+}
+
+function signal(el, s, r) {
+  const e = s.ephemeris, c = s.classification, f = s.folded, fit = s.fit;
+  const rp = fit ? fit.rp_over_rs.value : Math.sqrt(Math.max(e.depth, 0));
+  // Star radii crossed per hour, from the fitted orbit or, without one, from the dip's length.
+  const speed = fit ? 2 * Math.PI * fit.a_over_rs.value / (fit.period_d.value * 24) : 2 * (1 + rp) / (e.dur_d * 24);
+  const scene = starScene({ rp, b: fit ? fit.impact.value : 0, teff: r.star.teff, label: "The star with the crossing body drawn to scale" });
+  const range = (q, d, unit) => `<td class="num">${fixed(q.value, d)} ${unit}</td><td class="num soft">${fixed(q.low, d)} to ${fixed(q.high, d)}</td>`;
+  const planetLike = c.class === "transit";
+  const odd = f.odd, hours = f.bin_hours;
+  el.innerHTML = `<div class="result">
+    <section class="main-view">
+      <div class="shadow"><h2>${planetLike ? "The shadow, to scale" : "If it were one dark body"}</h2>${scene.svg}
+        <p class="note">${s.planet_radius_earth ? `A dip this deep needs a body ${fmt(s.planet_radius_earth, 2)} times Earth's width${planetLike ? "" : ", if it crosses this star"}.` : "The star's size is unknown, so the body's size is too."} Move along the curve to move it.</p></div>
+      <div><h2>Every dip, stacked</h2><div class="chart" id="fold"></div><p class="readout"></p>
+        <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Fitted planet model</span>` : ""}</div></div>
+    </section>
+    <section class="two">
+      <div class="stack"><h2>What it looks like</h2>
+        ${c.probabilities ? `<dl class="bars">${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
+          <dd class="track" style="margin:0"><span class="fill" style="width:${100 * c.probabilities[k]}%;background:${css("--" + k)}"></span></dd>
+          <dd class="num" style="margin:0">${(100 * c.probabilities[k]).toFixed(0)}% <span class="soft">±${(100 * c.spread[k]).toFixed(0)}</span></dd>`).join("")}</dl>
+          <p class="note">Skia's best reading is ${CLASS_TEXT[c.class]}. The ± is how much its ${r.model.networks} networks disagree.</p>`
+        : `<p>By fixed rules, this looks like ${CLASS_TEXT[c.class]}.</p><p class="note">No trained model is installed yet, so there are no probabilities to show.</p>`}
+        ${s.significant ? "" : `<p class="error">Weak signal: its SNR is below ${r.min_snr}. Treat any reading with care.</p>`}</div>
+      <div class="stack"><h2>Checks a human would make</h2><ul class="checks">${c.rules.checks.map((k) => {
+        const [cls, word] = k.passed == null ? ["unknown", "Unknown"] : k.passed ? ["pass", "✓ Yes"] : ["fail", "✕ No"];
+        return `<li><span class="state ${cls}">${word}</span><span>${esc(k.name)} <span class="soft">(${esc(k.detail)})</span></span></li>`; }).join("")}</ul></div>
+    </section>
+    <section class="stack"><h2>Measurements</h2><div class="scroll"><table><thead><tr><th>Quantity</th><th class="num">Value</th><th class="num">${fit ? "68% range" : ""}</th></tr></thead><tbody>
+      ${fit ? `<tr><th>Period</th>${range(fit.period_d, 5, "days")}</tr><tr><th>Length of each dip</th>${range(fit.duration_h, 2, "hours")}</tr>
+        <tr><th>Depth</th>${range(fit.depth_ppm, 0, "ppm")}</tr><tr><th>Planet width / star width</th>${range(fit.rp_over_rs, 4, "")}</tr>`
+      : `<tr><th>Period</th><td class="num">${fixed(e.period_d, 4)} days</td><td></td></tr><tr><th>Length of each dip</th><td class="num">${fixed(e.dur_d * 24, 1)} hours</td><td></td></tr>
+        <tr><th>Depth</th><td class="num">${fixed(e.depth * 1e6, 0)} ppm</td><td></td></tr>`}
+      <tr><th>Detection strength (SDE)</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">false-alarm chance ${e.fap == null ? "unknown" : e.fap <= 1e-4 ? "under 0.01%" : fmt(100 * e.fap, 2) + "%"}, if noise is random</td></tr>
+      <tr><th>Signal to noise</th><td class="num">${fixed(e.snr, 1)}</td><td class="num soft">${e.n_transits} dips seen</td></tr></tbody></table></div>
+      ${fit && !fit.converged ? `<p class="error">The fit had not fully settled, so its ranges may be too narrow.</p>` : ""}
+      ${s.fit_error ? `<p class="soft">No model fit: ${esc(s.fit_error)}.</p>` : ""}
+      ${!fit && !planetLike ? `<p class="note">Only transits get a planet model fit, so these are direct measurements without ranges.</p>` : ""}</section>
+    <section class="stack"><h2>Signs of an impostor</h2><div class="three">
+      <div class="panel"><h3>Alternate dips</h3><div class="chart" id="oddeven"></div><p class="readout"></p>
+        <div class="legend"><span><i style="background:${css("--transit")}"></i>Odd</span><span><i style="background:${css("--eclipse")}"></i>Even</span></div><p class="note">Different depths mean two stars.</p></div>
+      <div class="panel"><h3>Half an orbit later</h3><div class="chart" id="second"></div><p class="readout"></p><p class="note">A deep dip here means the hidden body shines too.</p></div>
+      <div class="panel"><h3>Where the light went missing</h3>${s.centroid.offset_px == null ? `<p class="note">This light curve has no position data.</p>` : `<div class="chart" id="centroid"></div><p class="readout"></p>
+        <div class="legend"><span><i style="background:${css("--transit")}"></i>Column</span><span><i style="background:${css("--eclipse")}"></i>Row</span></div>
+        <p class="note">Implied source ${fixed(s.centroid.offset_px, 2)} pixels from the star (${fixed(s.centroid.offset_sigma, 1)} sigma). A bump in the middle of a pixel or more points to a neighbour.</p>`}</div>
+    </div></section>
+    ${s.pixels ? `<section class="stack"><h2>In the pixels</h2>${s.pixels.error ? `<p class="error">${esc(s.pixels.error)}</p>` : `<div class="pixels"><figure style="margin:0"><canvas id="image"></canvas><figcaption class="note">The star, on average</figcaption></figure><figure style="margin:0"><canvas id="diff"></canvas><figcaption class="note">Light lost during the dips</figcaption></figure>
+      <p>${s.pixels.offset_px == null ? "The dips are too shallow to place in the pixels." : `The lost light is centred ${fixed(s.pixels.offset_px, 2)} pixels (${fixed(s.pixels.offset_arcsec, 0)} arcseconds) from the star. Stars that are the true source usually land within about half a pixel.`}<br><span class="soft">The cross marks the star. Outlined pixels are the ones TESS added up.</span></p></div>`}</section>` : ""}
+  </div>`;
+
+  const place = scene.attach(el);
+  place(0);
+  const sets = [{ x: f.hours, y: dimming(f.flux) }, { x: hours, y: dimming(f.local) }];
+  if (fit) sets.push({ x: fit.model.hours, y: dimming(fit.model.flux) });
+  const m = merge(...sets);
+  chart(el.querySelector("#fold"), { x: m.x, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 300,
+    series: [{ data: m.ys[0], colour: css("--other"), points: 2.5 }, { data: m.ys[1], colour: css("--ink"), width: 2 }, ...(fit ? [{ data: m.ys[2], colour: css("--transit"), width: 2.5 }] : [])],
+    read: (i) => `${fixed(m.x[i], 2)} hours from the middle: ${fixed(at(hours, dimming(f.local), m.x[i]), 3)}% on average`,
+    onHover: (h) => place(h == null ? 0 : h * speed) });
+
+  const lo = Math.min(...f.local, ...odd, ...f.even), hi = Math.max(...f.local, ...odd, ...f.even), pad = (hi - lo) * 0.08;
+  const yRange = [(lo - pad - 1) * 100, (hi + pad - 1) * 100];
+  const small = { xLabel: "Hours", yLabel: "Change (%)", height: 190 };
+  chart(el.querySelector("#oddeven"), { ...small, x: hours, yRange, series: [{ data: dimming(odd), colour: css("--transit") }, { data: dimming(f.even), colour: css("--eclipse") }],
+    read: (i) => `Odd ${fixed((odd[i] - 1) * 100, 3)}%, even ${fixed((f.even[i] - 1) * 100, 3)}%` });
+  chart(el.querySelector("#second"), { ...small, x: hours, yRange, series: [{ data: dimming(f.secondary), colour: css("--ink") }], read: (i) => `${fixed((f.secondary[i] - 1) * 100, 3)}%` });
+  if (s.centroid.offset_px != null) {
+    const span = Math.max(1.5, ...f.centroid_px.flat().map(Math.abs));
+    chart(el.querySelector("#centroid"), { ...small, yLabel: "Pixels", x: hours, yRange: [-span, span], series: [{ data: f.centroid_px[0], colour: css("--transit") }, { data: f.centroid_px[1], colour: css("--eclipse") }],
+      read: (i) => `Column ${fixed(f.centroid_px[0][i], 2)}, row ${fixed(f.centroid_px[1][i], 2)}` });
+  }
+  if (s.pixels && !s.pixels.error) {
+    drawPixels(el.querySelector("#image"), s.pixels.image, s.pixels, true);
+    drawPixels(el.querySelector("#diff"), s.pixels.difference, s.pixels, false);
+  }
+}
+
+function at(xs, ys, x) {
+  let best = 0;
+  for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - x) < Math.abs(xs[best] - x)) best = i;
+  return ys[best];
+}
+
+function drawPixels(canvas, grid, p, log) {
+  const n = 24, rows = grid.length, cols = grid[0].length, ctx = canvas.getContext("2d");
+  canvas.width = cols * n; canvas.height = rows * n;
+  const v = grid.map((row) => row.map((x) => log ? Math.log10(Math.max(x, 1)) : Math.max(x, 0)));
+  const flat = v.flat(), lo = log ? Math.min(...flat) : 0, hi = Math.max(...flat);
+  // One hue, light to dark. Row 0 is at the bottom, as astronomers draw it.
+  for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
+    const t = hi > lo ? (v[y][x] - lo) / (hi - lo) : 0;
+    ctx.fillStyle = `rgb(${[233, 237, 245].map((a, i) => Math.round(a + ([28, 33, 64][i] - a) * t))})`;
+    ctx.fillRect(x * n, (rows - 1 - y) * n, n, n);
+    if (p.aperture[y][x]) { ctx.strokeStyle = css("--blend"); ctx.lineWidth = 2; ctx.strokeRect(x * n + 1.5, (rows - 1 - y) * n + 1.5, n - 3, n - 3); }
+  }
+  const cx = (p.target_col + 0.5) * n, cy = (rows - 0.5 - p.target_row) * n;
+  for (const [colour, width] of [["#fff", 6], [css("--eclipse"), 3]]) {
+    ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.beginPath();
+    ctx.moveTo(cx - 9, cy); ctx.lineTo(cx + 9, cy); ctx.moveTo(cx, cy - 9); ctx.lineTo(cx, cy + 9); ctx.stroke();
+  }
+}
+
+function sandbox() {
+  main.innerHTML = `<div class="page"><header><h1>Hide a planet and see if Skia finds it</h1>
+    <p>This adds a made-up planet's shadow to the real light of a quiet star, then runs the full search. Shrink the planet until Skia loses it.</p></header>
+    <form class="controls">
+      <label class="field"><span>Planet size: <b id="size"></b></span><input type="range" name="radius" min="0.5" max="14" step="0.25" value="4"></label>
+      <label class="field"><span>Time between crossings: <b id="period"></b></span><input type="range" name="period" min="0.5" max="12" step="0.1" value="4"></label>
+      <button class="button" style="justify-self:start">Hide it and search</button></form>
+    <p class="soft">The star is TIC ${SANDBOX.tic}, sector ${SANDBOX.sector}. Where in its orbit the planet starts is random each time.</p></div>`;
+  const form = main.querySelector("form");
+  const words = () => {
+    main.querySelector("#size").textContent = `${form.radius.value} times Earth's width`;
+    main.querySelector("#period").textContent = `${form.period.value} days`;
+  };
+  form.addEventListener("input", words); words();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const mine = ++ticket, data = { ...SANDBOX, radius_earth: +form.radius.value, period_d: +form.period.value };
+    showWorking("Hiding a planet, then looking for it");
+    try {
+      const r = await follow(post("/api/sandbox", data), mine);
+      if (!r) return;
+      const j = r.injected;
+      const alias = { "P/2": " at half the true period", "2P": " at twice the true period" }[j.alias] ?? "";
+      result(r, "Test star with a hidden planet", null, `<p><strong>${j.recovered ? `Found${alias}.` : "Missed."}</strong> You hid a planet ${j.radius_earth} times Earth's width, crossing every ${j.period_d} days and blocking about ${fmt(j.depth_ppm, 3)} ppm of the light. <a href="#/sandbox" id="again">Hide another</a></p>`);
+      main.querySelector("#again").addEventListener("click", (ev) => { ev.preventDefault(); ticket++; clearCharts(); sandbox(); });
+    } catch (err) { if (mine === ticket) showError(err); }
+  });
+}
+
+const MODEL_NAMES = { rules: "Fixed rules", trees: "Boosted trees", cnn: "CNN", cnn_pretrained: "CNN, pretrained on Kepler", cnn_no_centroid: "CNN without position data", cnn_no_secondary: "CNN without the half-orbit view", transformer: "Transformer" };
+
+async function results() {
+  const mine = ticket;
+  main.innerHTML = `<div class="page"><p class="soft" role="status">Loading results</p></div>`;
+  let metrics, measurements, rows;
+  try { [{ metrics, measurements }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
+  catch (err) { if (mine === ticket) showError(err); return; }
+  if (mine !== ticket) return;
+  const pct = (v) => v == null ? "–" : (100 * v).toFixed(0) + "%", two = (v) => v == null ? "–" : v.toFixed(2);
+  const interval = (v) => v ? ` <span class="soft">(${two(v[0])} to ${two(v[1])})</span>` : "";
+  let html = `<header><h1>How well it works</h1><p>Every score here comes from stars the models never saw while training, split by star so that no star appears on both sides.</p></header>`;
+  if (!metrics && !measurements) html += `<section class="stack"><h2>No model has been trained yet</h2><p>Until one is, Skia sorts signals with fixed rules and shows no probabilities. Train a model with the two Kaggle notebooks, copy its files into the models folder and restart the server. The scores will then appear here.</p></section>`;
+  if (metrics) {
+    const best = metrics.models[metrics.published], t = best.test;
+    html += `${metrics.quick_trial ? `<p class="error">These numbers come from a quick trial run, not a full training.</p>` : ""}
+    <section class="stack"><h2>Models compared</h2><div class="scroll"><table><thead><tr><th>Model</th><th class="num">Macro F1, test stars</th><th class="num">Planet ROC AUC</th><th class="num">Blends found</th><th class="num">Macro F1, unseen sector ${metrics.holdout_sector}</th></tr></thead><tbody>
+      ${Object.entries(metrics.models).map(([k, m]) => `<tr><th>${MODEL_NAMES[k] ?? k}${k === metrics.published ? " <strong>(used here)</strong>" : ""}</th><td class="num">${two(m.test?.macro_f1)}${interval(m.test?.macro_f1_95)}</td><td class="num">${two(m.test?.planet_roc_auc)}</td><td class="num">${pct(m.test?.per_class.blend.recall)}</td><td class="num">${two(m.holdout?.macro_f1)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="note">Ranges in brackets are 95% intervals. The model used here was chosen on separate validation stars, not on these scores.</p></section>
+    <section class="two"><div class="stack"><h2>Class by class</h2><div class="scroll"><table><thead><tr><th>Class</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">Stars</th></tr></thead><tbody>${CLASSES.map((c) => `<tr><th>${c}</th><td class="num">${pct(t.per_class[c].precision)}</td><td class="num">${pct(t.per_class[c].recall)}</td><td class="num">${t.per_class[c].count}</td></tr>`).join("")}</tbody></table></div></div>
+      <div class="stack"><h2>What gets mixed up</h2><div class="scroll"><table class="confusion"><thead><tr><th>True, down</th>${CLASSES.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${t.confusion.map((row, i) => { const n = Math.max(row.reduce((a, b) => a + b), 1); return `<tr><th>${CLASSES[i]}</th>${row.map((v) => `<td class="num" style="background:rgb(37 125 224 / ${(0.55 * v / n).toFixed(2)})">${v}</td>`).join("")}</tr>`; }).join("")}</tbody></table></div></div></section>
+    <section class="stack"><h2>Can its confidence be trusted?</h2><p>On average, stated confidence is off by ${pct(t.ece)} from how often it is right (${pct(metrics.ece_before_calibration)} before calibration).</p>
+      ${metrics.unexplained_false_positives ? `<p>A harder test: ${metrics.unexplained_false_positives.false_positives} false positives whose cause nobody recorded. Skia wrongly calls ${pct(metrics.unexplained_false_positives.called_transit[metrics.published])} of them transits.</p>` : ""}</section>`;
+  }
+  if (measurements) {
+    const p = measurements.parameters, inj = measurements.injection;
+    html += `<section class="two">${inj ? `<div class="stack"><h2>Hidden planets found</h2><div class="scroll"><table><thead><tr><th>Planet width (Earths)</th><th class="num">Found</th><th class="num">Tried</th></tr></thead><tbody>${Object.entries(inj.by_radius).sort((a, b) => a[0] - b[0]).map(([k, v]) => `<tr><th>${k}</th><td class="num">${pct(v.recovered)}</td><td class="num">${v.count}</td></tr>`).join("")}</tbody></table></div><p class="note">Made-up planets added to real quiet stars, one sector each. Turned upside down, ${pct(inj.false_alarm_rate_inverted)} of the same stars gave a false alarm.</p></div>` : ""}
+      ${p?.period_d ? `<div class="stack"><h2>Accuracy of measurements</h2><div class="scroll"><table><thead><tr><th>Quantity</th><th class="num">Typical error</th><th class="num">Catalogue value in 68% range</th></tr></thead><tbody>${[["period_d", "Period"], ["duration_h", "Length of dip"], ["depth_ppm", "Depth"]].map(([k, n]) => `<tr><th>${n}</th><td class="num">${fmt(p[k].median_error_pct, 2)}%</td><td class="num">${pct(p[k].inside_68_interval)}</td></tr>`).join("")}</tbody></table></div><p class="note">${p.fitted} known planets. Honest ranges should contain the catalogue value about 68% of the time.</p></div>` : ""}</section>`;
+  }
+  if (rows.length) html += `<section class="stack"><h2>Every unseen star</h2><div class="row"><label class="field"><span>Show</span><select id="which"><option value="holdout">Unseen sector</option><option value="test">Test stars</option></select></label>
+      <label class="field"><span>Sort by</span><select id="sort">${CLASSES.map((c) => `<option value="p_${c}">${c} score</option>`).join("")}</select></label></div>
+      <div class="scroll"><table><thead><tr><th>Star</th><th>Signal</th><th>Catalogue says</th>${CLASSES.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody id="rows"></tbody></table></div></section>`;
+  main.innerHTML = `<div class="page">${html}</div>`;
+  if (rows.length) {
+    const which = main.querySelector("#which"), sort = main.querySelector("#sort");
+    const draw = () => { main.querySelector("#rows").innerHTML = rows.filter((x) => x.split === which.value).sort((a, b) => b[sort.value] - a[sort.value]).slice(0, 200).map((x) => `<tr><th><a href="#/star/${x.tic}/${x.sector}">TIC ${x.tic}</a></th><td>${esc(x.signal)}</td><td>${x.label === "fp_unspecified" ? "false positive, cause unknown" : esc(x.label)}</td>${CLASSES.map((c) => `<td class="num">${pct(x["p_" + c])}</td>`).join("")}</tr>`).join(""); };
+    which.addEventListener("change", draw); sort.addEventListener("change", draw); draw();
+  }
+}
+
+/* ---------- Start ---------- */
+
+let HERO = [], SANDBOX = {};
+function route() {
+  ticket++; clearCharts();
+  const path = location.hash.replace(/^#\/?/, "").split("/");
+  document.querySelectorAll("nav a").forEach((a) => {
+    const here = a.getAttribute("href").replace(/^#\/?/, "") === (path[0] === "star" ? "" : path[0]);
+    here ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  });
+  if (path[0] === "star" && /^\d+$/.test(path[1]) && /^\d+$/.test(path[2])) star(path[1], path[2]);
+  else if (path[0] === "sandbox") sandbox();
+  else if (path[0] === "results") results();
+  else home();
+  scrollTo(0, 0);
+}
+({ hero: HERO, sandbox: SANDBOX } = await (await fetch("examples.json")).json());
+await document.fonts.ready;
+addEventListener("hashchange", route);
+route();

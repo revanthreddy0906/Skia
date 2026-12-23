@@ -1,0 +1,202 @@
+"""The web app: a small API over pipeline.analyze(), plus the static pages in web/.
+
+    uvicorn skia.server:app
+
+Analyses take 5 to 60 seconds, so they run as background jobs. A finished analysis is
+saved and served from disk the next time.
+"""
+
+import hashlib
+import json
+import logging
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import pipeline
+from .config import DATA_DIR, MODEL_DIR
+from .download import fetch_key, fetch_pixels, find_sectors
+from .views import EARTH_RADII_PER_SUN
+
+log = logging.getLogger("skia")
+WEB_DIR = Path(__file__).parent / "web"
+RESULT_DIR = DATA_DIR / "results"
+MAX_UPLOAD = 8 * 1024 * 1024
+MAX_JOBS, MAX_WAITING = 200, 20
+
+app = FastAPI(title="Skia")
+workers = ThreadPoolExecutor(2)
+jobs: OrderedDict[str, dict] = OrderedDict()
+lock = threading.Lock()
+
+
+class Analyze(BaseModel):
+    tic: int = Field(gt=0, lt=10**11)
+    sector: int = Field(gt=0, lt=1000)
+    pixels: bool = False
+
+
+class Sandbox(BaseModel):
+    tic: int = Field(gt=0, lt=10**11)
+    sector: int = Field(gt=0, lt=1000)
+    radius_earth: float = Field(ge=0.5, le=20)
+    period_d: float = Field(ge=0.5, le=12)
+
+
+def model_version() -> str:
+    """Changes when a new checkpoint is published, so old results are not reused."""
+    path = MODEL_DIR / pipeline.MODEL_FILE
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:10] if path.exists() else "rules"
+
+
+VERSION = model_version()
+
+
+def start(work) -> dict:
+    """Queue work(progress) and return the job. Old finished jobs are forgotten."""
+    with lock:
+        if sum(j["status"] in ("waiting", "running") for j in jobs.values()) >= MAX_WAITING:
+            raise HTTPException(503, "Too many analyses are waiting. Try again in a minute.")
+        for old in [k for k, j in jobs.items() if j["status"] in ("done", "failed")]:
+            if len(jobs) < MAX_JOBS:
+                break
+            del jobs[old]
+        job = {"id": uuid.uuid4().hex, "status": "waiting", "step": "Waiting for a free worker",
+               "result": None, "error": None}
+        jobs[job["id"]] = job
+
+    def run():
+        job["status"] = "running"
+        try:
+            job["result"] = work(lambda step: job.update(step=step))
+            job["status"] = "done"
+        except ValueError as err:  # raised by us, with a message fit for the page
+            job.update(status="failed", error=str(err))
+        except OSError:
+            log.exception("Archive request failed")
+            job.update(status="failed", error="NASA's archive did not answer. Try again in a minute.")
+        except Exception:
+            log.exception("Analysis failed")
+            job.update(status="failed", error="The analysis stopped unexpectedly. The server log has the details.")
+
+    workers.submit(run)
+    return {"id": job["id"]}
+
+
+def light_curve(tic: int, sector: int) -> dict:
+    found = find_sectors(tic, [sector])
+    if not found:
+        raise ValueError(f"TIC {tic} has no 2-minute data in sector {sector}")
+    return fetch_key(tic, sector, found[sector], allow_local=True)
+
+
+@app.get("/api/stars/{tic}/sectors")
+def sectors(tic: int):
+    if not 0 < tic < 10**11:
+        raise HTTPException(422, "That is not a TIC number")
+    try:
+        return {"tic": tic, "sectors": sorted(find_sectors(tic))}
+    except OSError as err:
+        raise HTTPException(502, "NASA's archive did not answer. Try again in a minute.") from err
+
+
+@app.post("/api/analyze", status_code=202)
+def analyze(request: Analyze):
+    name = f"tic{request.tic}_s{request.sector:04d}_{VERSION}{'_px' if request.pixels else ''}.json"
+    saved = RESULT_DIR / name
+
+    def work(progress):
+        if saved.exists():
+            return json.loads(saved.read_text())
+        progress("Fetching the light curve from NASA")
+        lc = light_curve(request.tic, request.sector)
+        pixels = (lambda: fetch_pixels(request.tic, request.sector)) if request.pixels else None
+        result = pipeline.analyze(lc, fetch_pixels=pixels, progress=progress)
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        part = saved.with_suffix(f".{uuid.uuid4().hex}.part")
+        part.write_text(json.dumps(result, allow_nan=False))
+        part.replace(saved)
+        return result
+
+    return start(work)
+
+
+@app.post("/api/upload", status_code=202)
+async def upload(file: UploadFile):
+    raw = await file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(413, "The file is over 8 MB")
+    try:
+        lc = pipeline.read_csv(raw)
+    except ValueError as err:
+        raise HTTPException(422, str(err)) from err
+    return start(lambda progress: pipeline.analyze(lc, progress=progress))
+
+
+@app.post("/api/sandbox", status_code=202)
+def sandbox(request: Sandbox):
+    def work(progress):
+        from .inject import inject
+
+        progress("Fetching the light curve from NASA")
+        lc = light_curve(request.tic, request.sector)
+        rng = np.random.default_rng(int(time.time()))
+        planet = inject(lc, request.radius_earth, request.period_d, rng)
+        if planet is None:
+            raise ValueError("This star's radius is unknown, so a planet cannot be scaled to it")
+        result = pipeline.analyze(planet, max_signals=1, fit=False, progress=progress)
+        found = result["signals"][0]["ephemeris"] if result["signals"] else None
+        alias = pipeline.match_period(found["period_d"], request.period_d) if found else None
+        depth = (request.radius_earth / (lc["radius"] * EARTH_RADII_PER_SUN)) ** 2
+        return {**result, "injected": {"radius_earth": request.radius_earth, "period_d": request.period_d,
+                                       "depth_ppm": round(depth * 1e6, 1), "recovered": alias is not None,
+                                       "alias": alias}}
+
+    return start(work)
+
+
+@app.get("/api/jobs/{job_id}")
+def job(job_id: str):
+    if job_id not in jobs:
+        raise HTTPException(404, "That analysis is no longer available. Run it again.")
+    return jobs[job_id]
+
+
+@app.get("/api/metrics")
+def metrics():
+    """What training measured, or null before any model is published. Never made-up numbers."""
+    out = {}
+    for name in ("metrics", "measurements"):
+        path = MODEL_DIR / f"{name}.json"
+        out[name] = json.loads(path.read_text()) if path.exists() else None
+    return out
+
+
+@app.get("/api/predictions")
+def predictions():
+    """Model scores for the held-out stars, for the results table."""
+    import pandas as pd
+
+    path = MODEL_DIR / "predictions.csv"
+    if not path.exists():
+        return []
+    df = pd.read_csv(path)
+    df = df[df["split"].isin(["test", "holdout"])]
+    return json.loads(df.to_json(orient="records"))
+
+
+@app.get("/")
+def index():
+    return FileResponse(WEB_DIR / "index.html")
+
+
+app.mount("/", StaticFiles(directory=WEB_DIR), name="web")
