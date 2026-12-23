@@ -135,27 +135,70 @@ _NEGATED = r"(?:no|not|without|cleared? (?:of|for)|rul(?:e|ed|es|ing) out)\s+(?:
 _NEARBY = (
     r"\bN(?:P?C)?EBs?\b|\bBEBs?\b|\bNPCs?\b"
     r"|(?:nearby|neighbou?r(?:ing)?|background|blended)\s+(?:EB|eclipsing)"
-    r"|off[- ]target|event (?:is )?on (?:TIC|nearby|neighbou?r)"
+    r"|(?:event (?:is )?on|(?:true|actual|correct) source (?:is|as|to be)) (?:TIC|nearby|neighbou?r)"
 )
-_ON_TARGET = r"\bSB[123]\b|\bEBs?\b|eclipsing binar"
+# SEB1 and SEB2: an eclipsing binary confirmed with spectra, one or two sets of lines.
+_ON_TARGET = r"\bSE?B[123]\b|\bEBs?\b|eclipsing binar"
+_VERDICT = r"\bretired\b|\bTF?O[FP]P?(?:WG)?\b|\bSG1 (?:confirm|f[io]nd|found|determined)"
+_GUESS = r"possib|probab|likely|potential|\b(?:may|might|could|or|check|need\w*)\b|\?"
+_FROM_TESS_PIXELS = r"centroid|offset|\bspoc\b|\bqlp\b"
+_OTHER_STAR = r"\bTIC\b|\b\d{6,}\b"
+
+
+def _read_part(text: str) -> set:
+    text = re.sub(_NEGATED + r"(?:" + _NEARBY + "|" + _ON_TARGET + ")", " ", text, flags=re.I)
+    found = {"blend"} if re.search(_NEARBY, text, re.I) else set()
+    rest = re.sub(_NEARBY + r"\w*(?:\s+binar\w+)?", " ", text, flags=re.I)
+    return found | ({"eclipse"} if re.search(_ON_TARGET, rest, re.I) else set())
 
 
 def read_comment(comment: str) -> str | None:
     """'blend', 'eclipse' or None, from one follow-up comment on a false positive.
 
-    "Centroid offset" on its own is ignored on purpose: that is a judgement from the same
-    TESS pixels the model sees. HEB (a binary bound to the target) and comments that
-    match both classes are ambiguous, so they give None.
+    A comment is a list of notes, often guesses first and the follow-up team's verdict last
+    ("likely EB; retired as TFOP FP/NEB"). The verdict wins. Without one, only plain
+    statements count: not guesses, and not judgements from the TESS pixels, which the model
+    sees too. HEB (a binary bound to the target) and contradictions give None.
     """
-    text = re.sub(_NEGATED + r"(?:" + _NEARBY + "|" + _ON_TARGET + ")", " ", comment, flags=re.I)
-    if re.search(r"\bHEBs?\b|hierarchical", text, re.I):
+    if re.search(r"\bHEBs?\b|hierarchical", comment, re.I):
         return None
-    nearby = re.search(_NEARBY, text, re.I)
-    rest = re.sub(_NEARBY + r"\w*(?:\s+binar\w+)?", " ", text, flags=re.I)
-    on_target = re.search(_ON_TARGET, rest, re.I)
-    if bool(nearby) == bool(on_target):
-        return None
-    return "blend" if nearby else "eclipse"
+    parts = re.split(r"[;\n]|\.\s", comment)
+    verdict, stated = set(), set()
+    for part in parts:
+        found = _read_part(part)
+        if re.search(_VERDICT, part, re.I):
+            verdict |= found
+        elif not re.search(_GUESS + "|" + _FROM_TESS_PIXELS, part, re.I):
+            # "TIC 123 is an EB" is about another star, but does not say the dips are from it.
+            stated |= found if not re.search(_OTHER_STAR, part) else found - {"eclipse"}
+    found = verdict or stated
+    return found.pop() if len(found) == 1 else None
+
+
+def label_false_positives(fps: pd.DataFrame, ebs: pd.DataFrame) -> pd.DataFrame:
+    """Add `label` and `source` to false positives (columns tic, period_d and comment)."""
+    fps = fps.copy()
+    fps["label"] = fps["comment"].map(read_comment)
+    fps["source"] = np.where(fps["label"].isna(), "toi_fp", "toi_fp_comment")
+    # A false positive at the same period (or its half or double) as a catalogued binary.
+    eb_periods = ebs.dropna(subset=["period_d"]).groupby("tic")["period_d"].apply(list).to_dict()
+    for i, row in fps[fps["label"].isna()].iterrows():
+        for p in eb_periods.get(row["tic"], []):
+            if any(abs(row["period_d"] / (p * r) - 1) < 0.01 for r in (0.5, 1, 2)):
+                fps.loc[i, ["label", "source"]] = ["eclipse", "toi_fp_in_eb_catalogue"]
+    fps["label"] = fps["label"].fillna("fp_unspecified")
+    return fps
+
+
+def relabel(table: pd.DataFrame, ebs: pd.DataFrame, comments: pd.DataFrame) -> pd.DataFrame:
+    """Apply today's label rules to a table that is already built. Only false positives change."""
+    table = table.copy()
+    was_fp = table["source"].isin(["toi_fp", "toi_fp_comment", "toi_fp_in_eb_catalogue"])
+    toi = table.loc[was_fp, "signal"].str.removeprefix("TOI-").astype(float)
+    text = comments.drop_duplicates("toi").set_index("toi")["comment"]
+    fps = table[was_fp].assign(comment=toi.map(text).fillna(""))
+    table.loc[was_fp, ["label", "source"]] = label_false_positives(fps, _tidy_ebs(ebs))[["label", "source"]]
+    return table
 
 
 def build_labels(toi, ebs, comments, quiet_tics=(), max_per_class: int = 800) -> pd.DataFrame:
@@ -174,16 +217,7 @@ def build_labels(toi, ebs, comments, quiet_tics=(), max_per_class: int = 800) ->
     planets = t[t["disp"].isin(["CP", "KP"])]
     rows.append(planets.assign(label="transit", source="toi_" + planets["disp"].str.lower()))
 
-    fps = t[t["disp"] == "FP"].copy()
-    fps["label"] = fps["comment"].map(read_comment)
-    fps["source"] = np.where(fps["label"].isna(), "toi_fp", "toi_fp_comment")
-    # A false positive at the same period (or its half or double) as a catalogued binary.
-    eb_periods = e.dropna(subset=["period_d"]).groupby("tic")["period_d"].apply(list).to_dict()
-    for i, row in fps[fps["label"].isna()].iterrows():
-        for p in eb_periods.get(row["tic"], []):
-            if any(abs(row["period_d"] / (p * r) - 1) < 0.01 for r in (0.5, 1, 2)):
-                fps.loc[i, ["label", "source"]] = ["eclipse", "toi_fp_in_eb_catalogue"]
-    fps["label"] = fps["label"].fillna("fp_unspecified")
+    fps = label_false_positives(t[t["disp"] == "FP"], e)
     rows.append(fps)
     rows.append(t[t["disp"] == "FA"].assign(label="other", source="toi_fa"))
 

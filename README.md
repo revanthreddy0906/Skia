@@ -47,9 +47,10 @@ Never commit a Kaggle token: `kaggle.json` and `.env` are ignored by git.
 ## Choices worth defending
 
 - **Blend labels do not use the centroid.** They come from follow-up observers' notes on ExoFOP. The
-  centroid is a model input, so labelling with it as well would be circular.
+  centroid is a model input, so labelling with it as well would be circular. The team's final verdict
+  beats guesses made before it, and a comment that only guesses gives no label.
 - **Training uses our own search's period,** not the catalogue's, because that is what the app has.
-- **Splits are by star,** with one whole sector held out. Models are chosen on validation stars.
+- **Splits are by star,** with several whole sectors held out, enough for about 30 stars of each class. Models are chosen on validation stars.
 - **Kepler pretraining uses Kepler rows only.** The public file also has TESS stars, some of which
   would be in our test set.
 - **Ablations remove the numbers along with the view.** Hiding only the centroid picture would leave
@@ -61,6 +62,7 @@ Never commit a Kaggle token: `kaggle.json` and `.env` are ignored by git.
 - The eclipsing binary catalogue contains some blends. The build prints how many of its dips sit
   over a pixel from the target, and leaves the labels alone.
 - "Other" examples are the strongest noise peaks of stars in neither catalogue. A few could be real.
+- Planet fits use one sector and assume a circular orbit. A fit whose chains did not settle is marked.
 - TRICERATOPS false-positive probabilities are not included.
 
 ## Layout

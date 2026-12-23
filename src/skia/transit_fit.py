@@ -34,6 +34,28 @@ def duration(theta) -> float:
     return float(period / np.pi * np.arcsin(np.sqrt(np.clip(inside, 0, 1))))
 
 
+def _axis_from_duration(period, rp, dur, b):
+    """a/r* of the circular orbit whose first-to-last-contact duration is dur (days)."""
+    chord = max((1 + rp) ** 2 - b**2, 1e-6)
+    return float(np.sqrt(b**2 + chord / np.sin(np.pi * dur / period) ** 2))
+
+
+def red_noise_factor(residual, phase_d, dur_d, in_time) -> float:
+    """How much slower than 1/sqrt(n) the residuals average down over a third of a dip.
+
+    1 for pure white noise. Star spots and pointing jitter make neighbouring points agree
+    with each other, and error bars that ignore this are too small.
+    """
+    order = np.argsort(in_time, kind="stable")
+    events = max(len(np.unique(np.round((in_time - phase_d) / dur_d))), 1)
+    size = max(int(round(np.sum(np.abs(phase_d) < 0.5 * dur_d) / events / 3)), 2)
+    n = len(residual) // size
+    if n < 5:
+        return 1.0
+    blocks = residual[order][:n * size].reshape(n, size).mean(axis=1)
+    return float(max(1.0, np.std(blocks) * np.sqrt(size) / np.std(residual)))
+
+
 def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=2200, burn=1000, seed=0):
     """Least squares for a starting point, then MCMC with emcee.
 
@@ -56,36 +78,56 @@ def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=2200, burn
     middle = t0 + np.round((t.mean() - t0) / period_d) * period_d
     depth = max(1 - np.median(f[np.abs(fold(t, period_d, t0)) < 0.3 * dur_d]), 1e-5)
     span = t[-1] - t[0]
-    low = np.array([middle - dur_d, period_d - dur_d * period_d / span, 1e-3, 1.2, 0.0, 0.0, 0.0])
-    high = np.array([middle + dur_d, period_d + dur_d * period_d / span, 0.6, 300.0, 1.4, 1.0, 1.0])
+    # Fit the duration (days) instead of a/r*: it is far less tangled with b. The search
+    # already measured it roughly, so a one-point spike or a slow drift is not a solution.
+    low = np.array([middle - dur_d, period_d - dur_d * period_d / span, 1e-3, 0.4 * dur_d, 0.0, 0.0, 0.0])
+    high = np.array([middle + dur_d, period_d + dur_d * period_d / span, 0.6,
+                     min(2.5 * dur_d, 0.45 * period_d), 1.4, 1.0, 1.0])
 
-    def residual(theta):
-        return (f - transit_model(theta, t, cadence)) / sigma
+    def physical(walker):
+        t0_, period, rp, dur, b, q1, q2 = walker
+        return np.array([t0_, period, rp, _axis_from_duration(period, rp, dur, b), b, q1, q2])
+
+    def residual(walker):
+        return (f - transit_model(physical(walker), t, cadence)) / sigma
 
     best = None
     for b in (0.2, 0.7):
-        a = np.clip(period_d / np.pi / dur_d * np.sqrt((1 + np.sqrt(depth)) ** 2 - b**2), 1.5, 290)
-        start = np.array([middle, period_d, min(np.sqrt(depth), 0.55), a, b, 0.3, 0.3])
+        start = np.array([middle, period_d, min(np.sqrt(depth), 0.55), min(dur_d, 0.44 * period_d),
+                          b, 0.3, 0.3])
         r = least_squares(residual, start, bounds=(low, high), x_scale=[
-            dur_d / 10, dur_d * period_d / span / 10, 0.01, 1, 0.1, 0.1, 0.1])
+            dur_d / 10, dur_d * period_d / span / 10, 0.01, dur_d / 10, 0.1, 0.1, 0.1])
         if best is None or r.cost < best.cost:
             best = r
     # Real scatter in the dips can exceed the scatter beside them. Never claim less.
     sigma = sigma * max(1.0, np.sqrt(2 * best.cost / max(len(t) - len(NAMES), 1)))
 
-    def log_prob(theta):
-        t0_, _, rp, a, b, *_ = theta
-        if np.any(theta < low) or np.any(theta > high) or b >= min(1 + rp, a):
+    event = np.round((t - best.x[0]) / best.x[1])
+    phase = t - best.x[0] - event * best.x[1]
+    # Within each dip, points are in time order, so blocks catch noise that is correlated in time.
+    in_time = phase + event * 1e3 * dur_d
+    sigma = sigma * red_noise_factor(residual(best.x), phase, dur_d, in_time)
+
+    def log_prob(walker):
+        if np.any(walker < low) or np.any(walker > high) or walker[4] >= 1 + walker[2]:
             return -np.inf
-        # Uniform in log a, so close-in and wide orbits are treated evenly.
-        return -0.5 * np.sum(((f - transit_model(theta, t, cadence)) / sigma) ** 2) - np.log(a)
+        if physical(walker)[3] < 1.2:   # the orbit would be inside the star
+            return -np.inf
+        # Uniform in log duration, impact parameter and the rest.
+        return -0.5 * np.sum(residual(walker) ** 2) - np.log(walker[3])
 
     rng = np.random.default_rng(seed)
-    spread = np.array([dur_d / 200, dur_d * period_d / span / 200, 2e-3 * best.x[2] + 1e-5,
-                       0.01 * best.x[3], 0.02, 0.02, 0.02])
-    start = np.clip(best.x + spread * rng.normal(size=(walkers, len(NAMES))),
-                    low + 1e-9, high - 1e-9)
-    start[:, 4] = np.minimum(start[:, 4], 0.99 * (1 + start[:, 2]))
+    centre = best.x.copy()
+    centre[4] = min(centre[4], 0.98 * (1 + centre[2]))
+    spread = np.array([dur_d / 200, dur_d * period_d / span / 200, 0.01 * centre[2] + 1e-5,
+                       0.01 * centre[3], 0.05, 0.1, 0.1])
+    start = np.empty((walkers, len(NAMES)))
+    for i in range(walkers):
+        for shrink in 0.5 ** np.arange(30):
+            start[i] = centre + shrink * spread * rng.normal(size=len(NAMES))
+            start[i, 4:] = np.clip(np.abs(start[i, 4:]), 1e-4, [1.39, 1 - 1e-4, 1 - 1e-4])
+            if np.isfinite(log_prob(start[i])):
+                break
     # Differential evolution moves mix far better than the default on this banana-shaped fit.
     moves = [(emcee.moves.DEMove(), 0.8), (emcee.moves.DESnookerMove(), 0.2)]
     sampler = emcee.EnsembleSampler(walkers, len(NAMES), log_prob, moves=moves)
@@ -94,7 +136,9 @@ def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=2200, burn
         warnings.simplefilter("ignore")
         sampler.run_mcmc(start, steps, skip_initial_state_check=True)
         tau = sampler.get_autocorr_time(discard=burn, tol=0)
-    chain = sampler.get_chain(discard=burn, flat=True)
+    walked = sampler.get_chain(discard=burn, flat=True)
+    # A few thousand samples are plenty for percentiles, and each one costs a conversion.
+    chain = np.array([physical(w) for w in walked[:: max(len(walked) // 4000, 1)]])
     # Report only what the data pin down. Limb darkening and b are nuisance parameters.
     tau_max = float(np.nanmax(tau[:4])) if np.isfinite(tau[:4]).any() else np.inf
 
@@ -109,7 +153,7 @@ def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=2200, burn
 
     median = np.median(chain, axis=0)
     phase = np.linspace(-1.5 * dur_d, 1.5 * dur_d, 241)
-    curve = transit_model(best.x, best.x[0] + phase, cadence)
+    curve = transit_model(physical(best.x), best.x[0] + phase, cadence)
     n_shift = np.round((median[0] - t0) / median[1])
     return {
         "period_d": summary(chain[:, 1]),

@@ -3,7 +3,7 @@
     python scripts/train_models.py             everything (Kaggle GPU)
     python scripts/train_models.py --quick     one network each, few epochs, as a trial
 
-Models are compared on VALIDATION. The test set and the held-out sector are scored once,
+Models are compared on VALIDATION. The test set and the held-out sectors are scored once,
 at the end, for every row of the table, and never used to choose.
 """
 
@@ -89,7 +89,7 @@ def main(args):
                 "called_transit": {n: float((p[unexplained].argmax(1) == 0).mean()) for n, p in probs.items()}}
 
     chosen, test = ensembles[best], masks["test"]
-    chosen.info |= {"name": best, "holdout_sector": splits["holdout_sector"]}
+    chosen.info |= {"name": best, "holdout_sectors": splits["holdout_sectors"]}
     chosen.save(MODEL_DIR / MODEL_FILE)
     raw = chosen.predict({k: v[test] for k, v in views.items()}, scalars[test], calibrated=False)[0]
     before = score(y[test], raw, tics[test])
@@ -98,7 +98,7 @@ def main(args):
     plot_reliability(before["reliability"], after["reliability"], MODEL_DIR / "reliability.png")
 
     summary = {
-        "published": best, "quick_trial": args.quick, "holdout_sector": splits["holdout_sector"],
+        "published": best, "quick_trial": args.quick, "holdout_sectors": splits["holdout_sectors"],
         "counts": {n: dict(zip(CLASSES, np.bincount(y[m], minlength=4).tolist())) for n, m in masks.items()},
         "temperature": chosen.temperature, "ece_before_calibration": before["ece"],
         "models": results, "unexplained_false_positives": hard,
@@ -116,7 +116,7 @@ def main(args):
         rows.append({"model": name, "val PR-AUC": r["val_macro_pr_auc"], "test macro-F1": t.get("macro_f1"),
                      "blend recall": t["per_class"]["blend"]["recall"] if t else None,
                      "planet AUC": t.get("planet_roc_auc"), "ECE": t.get("ece"),
-                     "held-out sector macro-F1": h.get("macro_f1")})
+                     "held-out sectors macro-F1": h.get("macro_f1")})
     print("\n" + pd.DataFrame(rows).round(3).to_string(index=False))
     print(f"\nPublished to the app: {best}")
     if val["trees"] > val[best]:

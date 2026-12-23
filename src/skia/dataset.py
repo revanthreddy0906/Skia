@@ -134,30 +134,43 @@ def build(labels: pd.DataFrame, workers: int = 4, allow_local: bool = False, pro
     return table, failed
 
 
-def choose_holdout_sector(table: pd.DataFrame) -> int:
-    """The sector whose rarest class is best represented, so all four can be scored."""
+def choose_holdout_sectors(table: pd.DataFrame, want: int = 30, most: float = 0.15) -> list[int]:
+    """Whole sectors to keep unseen, until every class has `want` stars among them.
+
+    One sector is not enough: each has only a few follow-up blends. Never holds out more
+    than `most` of the stars, so a class can end up short when it is rare.
+    """
     known = table[table["label"].isin(CLASSES)]
     counts = known.groupby(["sector", "label"])["tic"].nunique().unstack(fill_value=0)
     counts = counts.reindex(columns=list(CLASSES), fill_value=0)
-    # Leave big sectors for training: never hold out more than a tenth of the stars.
-    small = counts[counts.sum(axis=1) <= max(0.1 * counts.to_numpy().sum(), 1)]
-    counts = small if len(small) else counts
-    ranked = sorted(counts.index, key=lambda s: (-counts.loc[s].min(), -counts.loc[s].sum(), s))
-    return int(ranked[0])
+    limit = max(most * counts.to_numpy().sum(), 1)
+    chosen, total = [], np.zeros(len(CLASSES))
+    while (total < want).any():
+        room = counts[(total.sum() + counts.sum(axis=1) <= limit) & ~counts.index.isin(chosen)]
+        # Stars that help, per class still short. Ties go to the sector that costs fewest stars.
+        gain = np.minimum(room, np.maximum(want - total, 0)).sum(axis=1)
+        gain = gain[gain > 0]
+        if gain.empty:
+            break
+        best = min(gain.index, key=lambda s: (-gain[s], room.loc[s].sum(), s))
+        chosen.append(int(best))
+        total += counts.loc[best].to_numpy()
+    # A tiny table: hold out the smallest sector that still leaves something to train on.
+    return sorted(chosen) or [int(counts.sum(axis=1).idxmin())]
 
 
-def make_splits(table: pd.DataFrame, holdout_sector: int | None = None, seed: int = 7) -> dict:
-    """Split by STAR, evenly per class: 70% train, 15% val, 15% test, plus one whole sector."""
-    if holdout_sector is None:
-        holdout_sector = choose_holdout_sector(table)
+def make_splits(table: pd.DataFrame, holdout_sectors: list[int] | None = None, seed: int = 7) -> dict:
+    """Split by STAR, evenly per class: 70% train, 15% val, 15% test, plus whole unseen sectors."""
+    if holdout_sectors is None:
+        holdout_sectors = choose_holdout_sectors(table)
     rng = np.random.default_rng(seed)
-    splits = {"seed": seed, "holdout_sector": int(holdout_sector),
+    splits = {"seed": seed, "holdout_sectors": [int(s) for s in holdout_sectors],
               "train": [], "val": [], "test": [], "holdout": []}
     # A star with several signals is filed under its rarest label.
     order = table["label"].value_counts()
     star_label = table.assign(n=table["label"].map(order)).sort_values(["n", "tic"]).drop_duplicates("tic")
     for _, group in star_label.groupby("label"):
-        held = group["sector"] == holdout_sector
+        held = group["sector"].isin(holdout_sectors)
         splits["holdout"] += group.loc[held, "tic"].astype(int).tolist()
         tics = rng.permutation(np.sort(group.loc[~held, "tic"].to_numpy()))
         n_eval = int(round(0.15 * len(tics)))

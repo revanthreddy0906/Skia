@@ -20,9 +20,19 @@ def test_no_star_is_in_two_splits_and_the_sector_is_held_out():
     names = ("train", "val", "test", "holdout")
     everyone = [tic for n in names for tic in s[n]]
     assert len(everyone) == len(set(everyone)) == t["tic"].nunique()
-    held = t["sector"] == s["holdout_sector"]
+    held = t["sector"].isin(s["holdout_sectors"])
     assert set(t.loc[held, "tic"]) == set(s["holdout"])
     assert s == dataset.make_splits(t)
+
+
+def test_sectors_are_held_out_until_every_class_has_enough_stars():
+    rows = [(s, c) for s in range(1, 41) for c, n in zip(CLASSES, (12, 12, 4, 12)) for _ in range(n)]
+    t = pd.DataFrame(rows, columns=["sector", "label"]).assign(tic=range(len(rows)))
+    held = t[t["sector"].isin(dataset.choose_holdout_sectors(t, want=20))]
+    assert held["label"].value_counts().min() == 20
+    assert len(held) == 5 * 40   # five sectors: no more than the blends need
+    few = t[t["sector"].isin(dataset.choose_holdout_sectors(t, want=20, most=0.05))]
+    assert 0 < len(few) <= 0.05 * len(t)
 
 
 def test_process_star_uses_our_ephemeris_and_keeps_the_label(star, monkeypatch):

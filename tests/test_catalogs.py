@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from skia.catalogs import build_labels, read_comment, select_targets
+from skia.catalogs import build_labels, read_comment, relabel, select_targets
 
 
 def toi_table(n=200):
@@ -50,6 +50,22 @@ def test_stars_in_both_catalogues_are_left_out_of_week1():
     ("NEB or SB1", None),                 # ambiguous
     ("V-shaped", None),
     ("", None),
+    # Real ExoFOP comments. The follow-up verdict beats guesses made before it.
+    ("Likely EB; a/Rs close to 1; TFOP FP/NEB", "blend"),
+    ("eccentric EB; retired as TFOP FP/NEB", "blend"),
+    ("retired as TFOP FP/SEB1", "eclipse"),
+    ("TFOP FP; retired as SEB2", "eclipse"),
+    ("SG1 check if it is on target. Retired as NEB.", "blend"),
+    ("NEB on 279740439 (SG1)", "blend"),
+    ("SG1 determined correct source as TIC 431899136", "blend"),
+    ("TFOP FP; retired as NEB/SB2", None),
+    ("TFOP FP/EB/BEB; 8+ sigma odd-even from SPOC s1-s65", None),
+    # Guesses, and judgements from the same TESS pixels, are not labels.
+    ("Possibly nearby EB; need SG1 to check", None),
+    ("BEB or diluted planet; almost exactly same aperture for 125894951; TFOP FP", None),
+    ("V-shaped; off target in spoc-s14-s55-b0A-PC on TIC 461538932", None),
+    ("centroid offset centered on NEB 40", None),
+    ("blended with something faint; and the matches 284288094 or 284288093 is an EB but with the period 7.3 days", None),
 ])
 def test_comments(comment, expected):
     assert read_comment(comment) == expected
@@ -70,3 +86,14 @@ def test_labels():
     assert set(got["label"]) == {"transit", "eclipse", "blend", "other", "fp_unspecified"}
     planets = got[got["label"] == "transit"]
     assert set(planets["source"]) == {"toi_cp", "toi_kp"}
+
+
+def test_relabel_changes_only_false_positives():
+    table = pd.DataFrame({
+        "tic": [1, 2, 3, 4], "signal": ["TOI-1.01", "TOI-2.01", "TOI-3.01", "quiet-4"],
+        "period_d": [3.0, 3.0, 3.0, 5.0], "label": ["transit", "blend", "fp_unspecified", "other"],
+        "source": ["toi_cp", "toi_fp_comment", "toi_fp", "quiet_star"]})
+    comments = pd.DataFrame({"toi": [1.01, 2.01, 3.01], "comment": ["NEB", "possible NEB", "SEB1"]})
+    got = relabel(table, eb_table(5), comments)
+    assert got["label"].tolist() == ["transit", "fp_unspecified", "eclipse", "other"]
+    assert got["source"].tolist() == ["toi_cp", "toi_fp", "toi_fp_comment", "quiet_star"]

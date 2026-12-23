@@ -3,6 +3,7 @@
     python scripts/build_dataset.py labels       label table from the public catalogues
     python scripts/build_dataset.py examples     download, search and fold every star
     python scripts/build_dataset.py measure      injection-recovery and parameter accuracy
+    python scripts/build_dataset.py relabel      apply changed label rules without a new download
 
 `examples --limit 40` does a quick trial on 40 stars first.
 """
@@ -60,10 +61,35 @@ def run_examples(args):
         stars = labels["tic"].drop_duplicates().sample(min(args.limit, labels["tic"].nunique()), random_state=1)
         labels = labels[labels["tic"].isin(stars)]
     table, failed = dataset.build(labels, workers=args.workers, allow_local=args.allow_local)
+    report_splits(table)
+    if len(failed):
+        print("\nLeft out:\n" + failed.groupby(["label", "error"]).size().to_string())
+
+
+def run_relabel(args):
+    """Labels and splits only: the views and measurements of each star do not depend on them."""
+    path = EXAMPLE_DIR / dataset.TABLE
+    before = pd.read_csv(path)
+    table = catalogs.relabel(before, catalogs.load_ebs(), catalogs.load_comments())
+    changed = before["label"] != table["label"]
+    print(f"{changed.sum()} labels changed (row: before, column: after)")
+    if changed.any():
+        print(pd.crosstab(before["label"][changed], table["label"][changed]).to_string())
+    table.to_csv(path, index=False)
+    report_splits(table)
+    measured = OUTPUT_DIR / "measurements.json"
+    if measured.exists():
+        from skia.evaluate import detection_summary, finite
+
+        result = json.loads(measured.read_text()) | {"detection": detection_summary(table)}
+        measured.write_text(json.dumps(finite(result), indent=1) + "\n")
+
+
+def report_splits(table):
     dataset.save_splits(dataset.make_splits(table))
     splits = json.loads((EXAMPLE_DIR / dataset.SPLITS).read_text())
     where = {t: n for n in ("train", "val", "test", "holdout") for t in splits[n]}
-    print(f"\nHeld-out sector: {splits['holdout_sector']}")
+    print(f"\nHeld-out sectors: {splits['holdout_sectors']}")
     print(pd.crosstab(table["label"], table["tic"].map(where)).to_string())
     # The binary catalogue is not free of blends. Report it, but do not drop these stars:
     # cleaning labels with an input of the model would make its scores look better than real.
@@ -72,8 +98,6 @@ def run_examples(args):
     moved = (offset > 1) & (sigma > 5)
     print("\nShare of each label whose dip sits over 1 px from the target:")
     print(pd.Series(moved).groupby(table["label"].to_numpy()).mean().round(3).to_string())
-    if len(failed):
-        print("\nLeft out:\n" + failed.groupby(["label", "error"]).size().to_string())
 
 
 def _fit_one(row):
@@ -182,8 +206,10 @@ if __name__ == "__main__":
     s = steps.add_parser("examples")
     s.add_argument("--limit", type=int, default=0, help="only this many stars, as a trial")
     s.add_argument("--allow-local", action="store_true", help="download even when not on Kaggle")
+    steps.add_parser("relabel")
     s = steps.add_parser("measure")
     s.add_argument("--fits", type=int, default=150)
     s.add_argument("--inject-stars", type=int, default=150)
     args = parser.parse_args()
-    {"labels": run_labels, "examples": run_examples, "measure": run_measure}[args.step](args)
+    {"labels": run_labels, "examples": run_examples, "measure": run_measure,
+     "relabel": run_relabel}[args.step](args)
