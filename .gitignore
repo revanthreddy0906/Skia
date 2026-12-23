@@ -1,0 +1,28 @@
+# Data: raw and processed files never go to GitHub
+data/raw/
+data/catalogs/
+data/lightcurves/
+data/views/
+*.fits
+*.fits.gz
+*.npz
+*.parquet
+# data/labels.csv and data/splits.json ARE tracked (added in week 2)
+
+# Generated plots and model weights
+outputs/
+*.pt
+*.safetensors
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Local tools and secrets
+.claude/
+.env
+kaggle.json
+.DS_Store
