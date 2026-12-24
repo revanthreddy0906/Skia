@@ -4,6 +4,9 @@ Finds repeating dips in TESS light curves and sorts them into transit, eclipse, 
 Semester mini project based on problem 7 of ISRO's Bharatiya Antariksh Hackathon 2026.
 *Skia* is Greek for shadow.
 
+**Try it:** https://whitedevilop-skia.hf.space (free hosting: after a quiet spell it sleeps, and the
+next visit waits while it starts).
+
 **Status:** the full pipeline, the trained models and the web app work on real TESS stars. The app
 reads `models/skia.pt`. Without that file it falls back to fixed rules and shows no probabilities.
 
@@ -27,8 +30,11 @@ uv run uvicorn skia.server:app
 Open http://127.0.0.1:8000. PyTorch is most of the install: expect roughly 1 GB on a Mac (an estimate). Each star analysed
 adds about 0.5 MB to `data/`. The first analysis after installing is slower, while the search code compiles.
 
-There is also a `Dockerfile` (port 7860, which is what Hugging Face Spaces expects). It has not been
-built or deployed yet.
+The public copy runs on a free Hugging Face Space from the files in `space/`. It downloads the code
+and the model from this repository at the commit named by `REVISION` in `space/app.py`. To publish a
+new model, push it here, then change `REVISION` in that file and in the Space's own copy of it.
+
+There is also a `Dockerfile` (port 7860) for other hosts. It has not been built or tried yet.
 
 ## Train the models, on Kaggle
 

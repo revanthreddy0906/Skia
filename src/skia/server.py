@@ -6,6 +6,7 @@ Analyses take 5 to 60 seconds, so they run as background jobs. A finished analys
 saved and served from disk the next time.
 """
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -88,7 +89,8 @@ def start(work) -> dict:
             log.exception("Analysis failed")
             job.update(status="failed", error="The analysis stopped unexpectedly. The server log has the details.")
 
-    workers.submit(run)
+    # The visitor's request context goes along: the hosted app needs it to ask for a GPU.
+    workers.submit(contextvars.copy_context().run, run)
     return {"id": job["id"]}
 
 
