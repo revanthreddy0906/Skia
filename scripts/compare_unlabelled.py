@@ -67,7 +67,8 @@ def learn_without_labels(archs, epochs) -> dict:
         signals = signals or load_unlabelled()
         print(f"\nPretraining the {arch} on {len(signals[2])} unlabelled TESS signals", flush=True)
         start = time.time()
-        r = pretrain_unlabelled(arch, *signals, path, epochs=epochs)
+        r = pretrain_unlabelled(arch, *signals, path, epochs=epochs,
+                                lr=5e-4 if arch == "transformer_large" else 1e-3)
         numbers = {k: v for k, v in r.items() if k not in ("path", "scaler")}
         notes.write_text(json.dumps(numbers | {"seconds": round(time.time() - start)}) + "\n")
         learned[arch] = r

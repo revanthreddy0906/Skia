@@ -78,8 +78,10 @@ def balanced_rows(sde, rng) -> np.ndarray:
 
 
 def pretrain_unlabelled(arch, views, scalars, table, out: Path | None = None,
-                        epochs=100, patience=8, batch=256, lr=1e-3, seed=0, log=print) -> dict:
-    """Train on every star but 5%, stop when the error on those stops falling, and save.
+                        epochs=100, batch=256, lr=1e-3, seed=0, log=print) -> dict:
+    """Train on every star but 5%, keep the epoch with the lowest error on those, and save.
+
+    There is no early stopping: the error jumps about until the learning rate has fallen.
 
     The scaler is fitted on the unlabelled signals, so nothing here depends on a label. The
     classifier has to use the same one, because its first layer has learned those units.
@@ -111,7 +113,7 @@ def pretrain_unlabelled(arch, views, scalars, table, out: Path | None = None,
                 plain += float(restoration_loss(guess, torch.zeros_like(numbers), x, numbers, masks, gone)) * len(rows)
         return total / len(val_rows), plain / len(val_rows)
 
-    best, best_state, waited, epoch = np.inf, None, 0, 0
+    best, best_state, epoch = np.inf, None, 0
     for epoch in range(epochs):
         # Slow start, then a smooth fall: transformers in particular need both.
         now = lr * min((epoch + 1) / 5, 0.5 * (1 + np.cos(np.pi * epoch / epochs)) + 0.01)
@@ -132,14 +134,10 @@ def pretrain_unlabelled(arch, views, scalars, table, out: Path | None = None,
             optimiser.step()
         error, plain = check()
         if error < best:
-            best, waited = error, 0
+            best = error
             best_state = copy.deepcopy(model.network.state_dict())
-        else:
-            waited += 1
-        if epoch % 5 == 0 or waited >= patience:
+        if epoch % 5 == 0 or epoch == epochs - 1:
             log(f"  epoch {epoch:3d}  error {error:.4f}  best {best:.4f}  average signal {plain:.4f}")
-        if waited >= patience:
-            break
     out = out or MODEL_DIR / f"unlabelled_{arch}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({k: x.cpu() for k, x in best_state.items()}, out)
