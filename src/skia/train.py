@@ -78,11 +78,16 @@ def predict_logits(model, views, scalars, batch=512):
     return torch.cat(out)
 
 
+def parameters_of(parts) -> list:
+    return [p for part in parts for p in ([part] if isinstance(part, nn.Parameter) else part.parameters())]
+
+
 def fit(model, train, val, *, lr, lr_pretrained=None, freeze_epochs=0, epochs=100, patience=10,
-        batch=64, seed=0, log=print):
+        batch=64, seed=0, log=print, parts=None):
     """Train with early stopping on validation macro PR-AUC. Returns the best model.
 
-    `train` and `val` are (views, scaled scalars, labels) in numpy.
+    `train` and `val` are (views, scaled scalars, labels) in numpy. `parts` are the pretrained
+    parts of the model, trained at `lr_pretrained` once `freeze_epochs` have passed.
     """
     device = pick_device()
     model = model.to(device)
@@ -95,7 +100,7 @@ def fit(model, train, val, *, lr, lr_pretrained=None, freeze_epochs=0, epochs=10
     weight = torch.as_tensor(weight / weight[counts > 0].mean(), dtype=torch.float32, device=device)
     loss_fn = nn.CrossEntropyLoss(weight=weight, label_smoothing=0.05)
 
-    old = [p for part in model.pretrained_parts() for p in part.parameters()]
+    old = parameters_of(model.pretrained_parts() if parts is None else parts)
     old_ids = {id(p) for p in old}
     # Everything else, so that no branch can be left out of training by accident.
     new = [p for p in model.parameters() if id(p) not in old_ids]
@@ -180,8 +185,14 @@ def _kepler_view(raw: bytes, n: int) -> np.ndarray:
     return scale_view(x)[None].astype("float32")
 
 
-def pretrain(arch="cnn", path=KEPLER_FILE, out: Path | None = None, seed=0, epochs=60, log=print):
-    views, y, stars = load_kepler(path)
+def pretrain(arch="cnn", path=KEPLER_FILE, out: Path | None = None, seed=0, epochs=60, log=print,
+             start: Path | None = None, kepler=None):
+    """Learn from labelled Kepler signals. `start` is a network pretrained without labels.
+
+    Kepler rows have no centroid view and no numbers, so the parts that read those are put back
+    to what they were in `start`.
+    """
+    views, y, stars = kepler or load_kepler(path)
     log(f"Kepler signals: {dict(zip(CLASSES, np.bincount(y, minlength=4).tolist()))}")
     rng = np.random.default_rng(seed)
     unique = np.unique(stars)
@@ -192,8 +203,15 @@ def pretrain(arch="cnn", path=KEPLER_FILE, out: Path | None = None, seed=0, epoc
         return {k: v[mask] for k, v in views.items()}, scalars[mask], y[mask]
 
     torch.manual_seed(seed)
-    model, score = fit(ARCHITECTURES[arch](), part(~val), part(val), lr=1e-3, epochs=epochs,
+    model = ARCHITECTURES[arch]()
+    if start:
+        load_pretrained(model, start, model.all_encoders())
+    before = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    model, score = fit(model, part(~val), part(val), lr=3e-4 if start else 1e-3, epochs=epochs,
                        seed=seed, log=log)
+    if start:
+        blind = _names(model, model.unknown_to_kepler())
+        model.load_state_dict({k: before[k] if k in blind else v for k, v in model.state_dict().items()})
     out = out or MODEL_DIR / f"kepler_{arch}.pt"
     out.parent.mkdir(parents=True, exist_ok=True)
     torch.save({k: v.cpu() for k, v in model.state_dict().items()}, out)
@@ -201,12 +219,16 @@ def pretrain(arch="cnn", path=KEPLER_FILE, out: Path | None = None, seed=0, epoc
     return out
 
 
-def load_pretrained(model, path: Path):
-    """Copy only the shared encoders. The head and scalar parts start fresh."""
+def _names(model, parts) -> set[str]:
+    kept = {id(p) for p in parameters_of(parts)}
+    return {k for k, v in model.state_dict(keep_vars=True).items() if id(v) in kept}
+
+
+def load_pretrained(model, path: Path, parts=None):
+    """Copy only the pretrained parts (the shared encoders by default). The rest starts fresh."""
     state = torch.load(path, map_location="cpu", weights_only=True)
-    kept = {id(p) for part in model.pretrained_parts() for p in part.state_dict(keep_vars=True).values()}
-    mine = model.state_dict(keep_vars=True)
-    model.load_state_dict({k: state[k] if id(v) in kept else v.detach() for k, v in mine.items()})
+    kept = _names(model, model.pretrained_parts() if parts is None else parts)
+    model.load_state_dict({k: state[k] if k in kept else v for k, v in model.state_dict().items()})
     return model
 
 
@@ -269,10 +291,16 @@ def hide_scalars(scalars, hidden):
 
 
 def train_ensemble(views, scalars, y, train_mask, val_mask, arch="cnn", pretrained=None,
-                   seeds=5, hidden=(), epochs=100, log=print) -> Ensemble:
+                   seeds=5, hidden=(), epochs=100, log=print, unlabelled=False,
+                   lr_pretrained=5e-5, scaler=None) -> Ensemble:
+    """`unlabelled` says that `pretrained` has seen unlabelled TESS signals, so that every part
+    except the head is copied from it. It then needs the `scaler` it was pretrained with.
+    Otherwise only the shared encoders are copied."""
+    if unlabelled and scaler is None:
+        raise ValueError("Pass the scaler that the network was pretrained with")
     views = {k: np.zeros_like(v) if k in hidden else v for k, v in views.items()}
     scalars = hide_scalars(scalars, hidden)
-    scaler = Scaler.fit(scalars[train_mask])
+    scaler = scaler or Scaler.fit(scalars[train_mask])
 
     def part(mask):
         return {k: v[mask] for k, v in views.items()}, scaler(scalars[mask]), y[mask]
@@ -281,12 +309,14 @@ def train_ensemble(views, scalars, y, train_mask, val_mask, arch="cnn", pretrain
     for seed in range(seeds):
         torch.manual_seed(seed)
         model = ARCHITECTURES[arch]()
+        parts = model.all_encoders() if unlabelled else model.pretrained_parts()
         if pretrained:
-            load_pretrained(model, pretrained)
+            load_pretrained(model, pretrained, parts)
         log(f"{arch}, network {seed + 1} of {seeds}")
         model, score = fit(
             model, part(train_mask), part(val_mask), lr=5e-4, seed=seed, epochs=epochs, log=log,
-            lr_pretrained=5e-5 if pretrained else None, freeze_epochs=5 if pretrained else 0)
+            lr_pretrained=lr_pretrained if pretrained else None,
+            freeze_epochs=5 if pretrained else 0, parts=parts)
         models.append(model)
         scores.append(score)
     ensemble = Ensemble(arch, models, scaler, hidden=hidden,
