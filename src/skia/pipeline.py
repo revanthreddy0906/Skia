@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import vetting
+from . import multisector, vetting
 from .centroid import difference_image
 from .config import CLASSES, MIN_SDE, MIN_SNR, MODEL_DIR
 from .preprocess import bin_time, clean, detrend, fold
@@ -56,28 +56,38 @@ def classify(example: dict) -> dict:
     }
 
 
-def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=lambda _: None) -> dict:
+def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None,
+            progress=lambda _: None) -> dict:
     """Search one light curve, then classify and measure every signal.
 
-    `fetch_pixels` is a function returning the target pixel file's bytes. When given, the
-    difference-image test runs on the strongest signal.
+    Given a list, the sectors of one star, they are searched together. `fetch_pixels` is a
+    function returning the target pixel file's bytes. When given, the difference-image test
+    runs on the strongest signal.
     """
     progress("Cleaning and detrending")
+    sectors = lc if isinstance(lc, list) else None
+    if sectors:
+        lc = multisector.join(sectors)
     time, flux = clean(lc["time"], lc["pdcsap_flux"])
     flat, trend = detrend(time, flux, 0.25, return_trend=True)
-    progress("Searching for periodic dips")
-    signals, spectrum = search(time, flat, max_signals=max_signals)
+    if sectors:
+        progress(f"Searching {len(sectors)} sectors together")
+        signals, spectrum = multisector.search(multisector.prepare(sectors), max_signals=max_signals)
+    else:
+        progress("Searching for periodic dips")
+        signals, spectrum = search(time, flat, max_signals=max_signals)
 
     results = []
     for i, signal in enumerate(signals, 1):
         progress(f"Classifying signal {i} of {len(signals)}")
         try:
-            example = make_example(lc, signal.period_d, signal.t0_btjd, signal.dur_d)
+            example = (multisector.make_example if sectors else make_example)(
+                sectors or lc, signal.period_d, signal.t0_btjd, signal.dur_d)
         except ValueError as err:
             results.append({"ephemeris": _ephemeris(signal), "error": str(err)})
             continue
         entry = {
-            "ephemeris": _ephemeris(signal), "significant": bool(signal.snr >= MIN_SNR),
+            "ephemeris": _ephemeris(signal), "significant": bool(sectors or signal.snr >= MIN_SNR),
             "classification": classify(example),
             "centroid": {k: _number(example["centroid"].get(k), 4)
                          for k in ("offset_px", "offset_sigma", "error_px")},
@@ -103,13 +113,14 @@ def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=la
         results.append(entry)
 
     model = load_model()
-    t10, f10, _ = bin_time(time, flux, 10 / 1440)
-    _, flat10, _ = bin_time(time, flat, 10 / 1440)
-    _, trend10, _ = bin_time(time, trend, 10 / 1440)
+    width = (30 if sectors else 10) / 1440  # what the page plots, not what is searched
+    t10, f10, _ = bin_time(time, flux, width)
+    _, flat10, _ = bin_time(time, flat, width)
+    _, trend10, _ = bin_time(time, trend, width)
     return {
         "star": {k: _number(lc.get(k), 4) for k in ("tmag", "teff", "logg", "radius", "ra", "dec")}
-        | {"tic": lc.get("tic"), "sector": lc.get("sector")},
-        "signals": results, "min_sde": MIN_SDE, "min_snr": MIN_SNR,
+        | {"tic": lc.get("tic"), "sector": lc.get("sector"), "sectors": lc.get("sectors")},
+        "signals": results, "min_sde": multisector.MIN_POWER if sectors else MIN_SDE, "min_snr": MIN_SNR,
         "model": None if model is None else {"arch": model.arch, "networks": len(model.models)},
         "light_curve": {
             "time": _numbers(t10, 4), "flux": _numbers(f10), "trend": _numbers(trend10),
