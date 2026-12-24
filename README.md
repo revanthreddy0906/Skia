@@ -4,8 +4,8 @@ Finds repeating dips in TESS light curves and sorts them into transit, eclipse, 
 Semester mini project based on problem 7 of ISRO's Bharatiya Antariksh Hackathon 2026.
 *Skia* is Greek for shadow.
 
-**Status:** the full pipeline and the web app work on real TESS stars. No model has been trained
-yet, so the app classifies with fixed rules and shows no probabilities.
+**Status:** the full pipeline, the trained models and the web app work on real TESS stars. The app
+reads `models/skia.pt`. Without that file it falls back to fixed rules and shows no probabilities.
 
 ## How it works
 
@@ -44,6 +44,31 @@ uv run python scripts/kaggle_run.py fetch --user YOU       # model and scores in
 The first two start running on Kaggle at once. Both clone the `main` branch, so push first.
 Never commit a Kaggle token: `kaggle.json` and `.env` are ignored by git.
 
+## Results
+
+Four classes, 3,046 signals. Test stars were never used to train or choose a model. Sectors 14, 34
+and 55 were held out completely. Brackets are 95% ranges from resampling stars.
+
+| Model | Macro F1, 361 test signals | Macro F1, 205 signals in unseen sectors | Blends found (39 in test) |
+|---|---|---|---|
+| Fixed rules | 0.57 (0.52 to 0.62) | 0.51 (0.44 to 0.59) | 15% |
+| Boosted trees | 0.82 (0.78 to 0.87) | 0.74 (0.67 to 0.80) | 67% |
+| Transformer, pretrained on Kepler | 0.80 (0.75 to 0.84) | 0.71 (0.63 to 0.77) | 67% |
+| CNN | 0.86 (0.82 to 0.89) | 0.74 (0.66 to 0.80) | 82% |
+| **CNN, pretrained on Kepler (used in the app)** | **0.87 (0.83 to 0.91)** | **0.79 (0.72 to 0.85)** | 82% |
+
+- **The networks clearly beat the rules, but not the trees:** those ranges overlap.
+- **False positives nobody has explained** (408, never trained on): the app's model calls 12% of them
+  transits, the fixed rules 70%.
+- **Shallow transits are the weak spot.** In the unseen sectors the model finds 16 of 17 transits
+  deeper than 0.5%, but only 10 of 24 shallower ones. For 10 of its 15 misses, our search had not
+  found the signal either.
+- **Search:** it finds the right period for 82% of known planets. Of planets hidden in real light
+  curves it finds 34% at 2 Earth radii, 63% at 3 and 81% at 4. On light curves turned upside down,
+  which hold no planets, 7% give a false alarm.
+- **Without the centroid or the secondary-eclipse view** the test score falls by 0.02 to 0.03, which
+  is within the uncertainty.
+
 ## Choices worth defending
 
 - **Blend labels do not use the centroid.** They come from follow-up observers' notes on ExoFOP. The
@@ -63,6 +88,9 @@ Never commit a Kaggle token: `kaggle.json` and `.env` are ignored by git.
   over a pixel from the target, and leaves the labels alone.
 - "Other" examples are the strongest noise peaks of stars in neither catalogue. A few could be real.
 - Planet fits use one sector and assume a circular orbit. A fit whose chains did not settle is marked.
+  The 68% ranges for duration and depth are too narrow: in 48 fits they held the catalogue value
+  only about 45% of the time.
+- There are few blends: 182 to train on, 39 in test and 31 in the unseen sectors.
 - TRICERATOPS false-positive probabilities are not included.
 
 ## Layout
