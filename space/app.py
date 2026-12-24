@@ -57,6 +57,7 @@ class SharedGPU:
     """The ensemble on the shared GPU, or on the CPU when no GPU is free. Same numbers."""
 
     arch, models = on_cpu.arch, on_cpu.models
+    on_cpu = on_cpu  # explanations ask thousands of small questions, which would waste GPU quota
 
     def predict(self, views, scalars):
         try:
