@@ -1,0 +1,86 @@
+{
+ "detection": {
+  "blend": {
+   "signals": 291,
+   "right_period": 0.7457044673539519,
+   "half_or_double": 0.030927835051546393,
+   "missed": 0.22336769759450173
+  },
+  "eclipse": {
+   "signals": 808,
+   "right_period": 0.655940594059406,
+   "half_or_double": 0.27722772277227725,
+   "missed": 0.06683168316831684
+  },
+  "fp_unspecified": {
+   "signals": 408,
+   "right_period": 0.7058823529411765,
+   "half_or_double": 0.031862745098039214,
+   "missed": 0.2622549019607843
+  },
+  "other": {
+   "signals": 54,
+   "right_period": 0.2962962962962963,
+   "half_or_double": 0.037037037037037035,
+   "missed": 0.6666666666666666
+  },
+  "transit": {
+   "signals": 780,
+   "right_period": 0.8166666666666667,
+   "half_or_double": 0.008974358974358974,
+   "missed": 0.17435897435897435
+  },
+  "median_period_error_pct": 0.022489661289792906
+ },
+ "parameters": {
+  "fitted": 150,
+  "failed": 0,
+  "converged": 54,
+  "period_d": {
+   "median_error_pct": 0.005827121621632125,
+   "inside_68_interval": 0.7133333333333334
+  },
+  "duration_h": {
+   "median_error_pct": 3.298915907952149,
+   "inside_68_interval": 0.4866666666666667
+  },
+  "depth_ppm": {
+   "median_error_pct": 4.756057053576107,
+   "inside_68_interval": 0.4
+  }
+ },
+ "injection": {
+  "stars": 150,
+  "false_alarm_rate_inverted": 0.07333333333333333,
+  "by_radius": {
+   "1": {
+    "recovered": 0.023255813953488372,
+    "count": 129
+   },
+   "2": {
+    "recovered": 0.344,
+    "count": 125
+   },
+   "3": {
+    "recovered": 0.627906976744186,
+    "count": 129
+   },
+   "4": {
+    "recovered": 0.8110236220472441,
+    "count": 127
+   },
+   "6": {
+    "recovered": 0.8582677165354331,
+    "count": 127
+   },
+   "8": {
+    "recovered": 0.8625954198473282,
+    "count": 131
+   },
+   "11": {
+    "recovered": 0.8846153846153846,
+    "count": 130
+   }
+  }
+ }
+}
