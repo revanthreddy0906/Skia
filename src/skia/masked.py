@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from .config import MODEL_DIR
+from .config import MIN_SDE, MODEL_DIR
 from .model import ARCHITECTURES
 from .train import Scaler, pick_device, to_tensors
 from .views import SCALARS, VIEWS
@@ -21,7 +21,6 @@ HIDE_VIEW = 0.15      # chance that a whole view is hidden
 HIDE_BLOCKS = 0.4     # share of the 9-bin blocks hidden in the other views
 HIDE_SCALAR = 0.3
 BLOCK = 9
-MIN_SDE = 7.0
 
 
 def hide(views: dict, scalars, generator: torch.Generator):

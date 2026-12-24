@@ -16,7 +16,7 @@ from multiprocessing import get_context
 import numpy as np
 import pandas as pd
 
-from .config import EXAMPLE_DIR, REPO_ROOT
+from .config import EXAMPLE_DIR, MIN_SDE, REPO_ROOT
 from .download import BUCKET, _get, read_fits
 from .preprocess import clean, detrend
 from .search import search, search_once
@@ -87,11 +87,10 @@ def too_close(ra: float, dec: float, places: np.ndarray) -> bool:
 
 def signals_of(time, flat) -> list:
     """What the app would show for this star or, if that is nothing, the strongest peak."""
-    signals, _ = search(time, flat)
-    if signals:
-        return signals
     strongest, _ = search_once(time, flat)
-    return [strongest] if strongest else []
+    if strongest is None or strongest.sde < MIN_SDE:   # most stars, so do not search them twice
+        return [strongest] if strongest else []
+    return search(time, flat)[0] or [strongest]
 
 
 def process_star(row: dict, places: np.ndarray) -> list[dict]:
