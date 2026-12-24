@@ -56,6 +56,31 @@ def classify(example: dict) -> dict:
     }
 
 
+def classify_sectors(sectors: list[dict], example: dict, signal) -> dict:
+    """Classify a signal found in several sectors together.
+
+    The model learned from single sectors. When single sectors show the dip clearly, it
+    judges each of them and the answers are averaged, which keeps it inside what it has
+    seen. Only a dip too faint for that is judged from all sectors joined.
+    """
+    joined = classify(example)
+    if joined["probabilities"] is None:
+        return joined
+    answers = []
+    for lc in sectors:
+        try:
+            one = make_example(lc, signal.period_d, signal.t0_btjd, signal.dur_d)
+        except ValueError:
+            continue
+        if 10 ** one["named"]["log_snr"] >= MIN_SNR:
+            answers.append(classify(one))
+    if len(answers) < 2:
+        return joined
+    for key in ("probabilities", "spread"):
+        joined[key] = {c: round(float(np.mean([a[key][c] for a in answers])), 4) for c in CLASSES}
+    return {**joined, "class": max(CLASSES, key=joined["probabilities"].get), "sectors_judged": len(answers)}
+
+
 def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None,
             progress=lambda _: None) -> dict:
     """Search one light curve, then classify and measure every signal.
@@ -88,7 +113,7 @@ def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None
             continue
         entry = {
             "ephemeris": _ephemeris(signal), "significant": bool(sectors or signal.snr >= MIN_SNR),
-            "classification": classify(example),
+            "classification": classify_sectors(sectors, example, signal) if sectors else classify(example),
             "centroid": {k: _number(example["centroid"].get(k), 4)
                          for k in ("offset_px", "offset_sigma", "error_px")},
             "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),

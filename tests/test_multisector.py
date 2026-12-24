@@ -95,3 +95,19 @@ def test_combined_analysis_is_plain_json(star, monkeypatch):
     json.dumps(got, allow_nan=False)
     assert got["star"]["sectors"] == [5, 6, 7]
     assert got["signals"][0]["classification"]["class"] == "transit"
+
+
+@pytest.mark.parametrize("depth, judged", [(0.01, 3), (1.6e-4, None)])
+def test_clear_dips_are_judged_sector_by_sector(star, monkeypatch, depth, judged):
+    """The model only knows single sectors, so it gets them whenever they show the dip."""
+    class Model:
+        arch, models = "fake", [None]
+
+        def predict(self, views, scalars):
+            return np.array([[0.7, 0.1, 0.1, 0.1]]), np.zeros((1, 4))
+
+    monkeypatch.setattr(pipeline, "load_model", lambda: Model())
+    noise = 5e-4 if judged else 1e-3
+    got = pipeline.analyze(sectors_of(star, n=3 if judged else 6, depth=depth, noise=noise), fit=False, max_signals=1)
+    answer = got["signals"][0]["classification"]
+    assert answer["class"] == "transit" and answer.get("sectors_judged") == judged

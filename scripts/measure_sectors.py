@@ -164,7 +164,7 @@ def summarise(table: pd.DataFrame, min_power: float, max_rise: float) -> dict:
         "false_alarms_inverted": {w: _share(inverted[f"{w}_any"]) for w in ways},
         "by_radius": {f"{r:g}": {w: _share(g[f"{w}_hit"]) for w in ways}
                       for r, g in planets.groupby("radius_earth")},
-        "two_earth_radii_by_sectors": {
+        "from_1.5_to_2.5_by_sectors": {
             name: {w: _share(g[f"{w}_hit"]) for w in ways}
             for name, g in planets[planets["radius_earth"].between(1.5, 2.5)].groupby(
                 pd.cut(planets["sectors"], [2, 4, 7, 8], labels=["3-4", "5-7", "8"]), observed=True)},

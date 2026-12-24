@@ -355,7 +355,7 @@ function signal(el, s, r) {
         ${c.probabilities ? `<dl class="bars">${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
           <dd class="track" style="margin:0"><span class="fill" style="width:${100 * c.probabilities[k]}%;background:${css("--" + k)}"></span></dd>
           <dd class="num" style="margin:0">${(100 * c.probabilities[k]).toFixed(0)}% <span class="soft">±${(100 * c.spread[k]).toFixed(0)}</span></dd>`).join("")}</dl>
-          <p class="note">Skia's best reading is ${CLASS_TEXT[c.class]}. The ± is how much its ${r.model.networks} networks disagree.</p>`
+          <p class="note">Skia's best reading is ${CLASS_TEXT[c.class]}. The ± is how much its ${r.model.networks} networks disagree.${c.sectors_judged ? ` This is the average over the ${c.sectors_judged} sectors that show the dip clearly.` : r.star.sectors ? " The dip is too faint to judge in single sectors, which is what the networks learned from, so read these numbers with care." : ""}</p>`
         : `<p>By fixed rules, this looks like ${CLASS_TEXT[c.class]}.</p><p class="note">No trained model is installed yet, so there are no probabilities to show.</p>`}
         ${s.significant ? "" : `<p class="error">Weak signal: its SNR is below ${r.min_snr}. Treat any reading with care.</p>`}</div>
       <div class="stack"><h2>Checks a human would make</h2><ul class="checks">${c.rules.checks.map((k) => {
