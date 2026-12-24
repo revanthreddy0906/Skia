@@ -3,6 +3,7 @@
     python scripts/build_dataset.py labels       label table from the public catalogues
     python scripts/build_dataset.py examples     download, search and fold every star
     python scripts/build_dataset.py measure      injection-recovery and parameter accuracy
+    python scripts/build_dataset.py extra        more training examples (test stars untouched)
     python scripts/build_dataset.py relabel      apply changed label rules without a new download
 
 `examples --limit 40` does a quick trial on 40 stars first.
@@ -16,7 +17,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 
-from skia import catalogs, dataset
+from skia import catalogs, dataset, extra
 from skia.config import DATA_DIR, EXAMPLE_DIR, OUTPUT_DIR
 from skia.download import all_sectors, extract_path, load_extract
 from skia.views import SCALARS
@@ -64,6 +65,25 @@ def run_examples(args):
     report_splits(table)
     if len(failed):
         print("\nLeft out:\n" + failed.groupby(["label", "error"]).size().to_string())
+
+
+def run_extra(args):
+    splits, frozen = extra.load_frozen()
+    print("Listing every 2-minute light curve on MAST...")
+    index = dataset.index_sectors(all_sectors())
+    labels = extra.build_extra_labels(
+        index, catalogs.load_toi(), catalogs.load_ebs(),
+        extra.load_vsx(), extra.load_positions(), frozen, splits,
+        catalogs._cached_csv(extra.TOI_POSITIONS_URL, "toi_positions.csv"))
+    print(labels.groupby(["label", "source"]).size().to_string())
+    if args.limit:
+        labels = labels.groupby("source").sample(frac=1, random_state=1).groupby("source").head(args.limit)
+    table, failed = dataset.build(labels, args.workers, args.allow_local, process=extra.process_extra,
+                                  names=(extra.EXTRA_EXAMPLES, extra.EXTRA_TABLE, "extra_failed.csv"))
+    extra.check_separate(table, splits)
+    print("\nExamples kept:\n" + table.groupby(["label", "source"]).size().to_string())
+    if len(failed):
+        print("\nLeft out:\n" + failed.groupby(["source", "error"]).size().to_string())
 
 
 def run_relabel(args):
@@ -206,10 +226,13 @@ if __name__ == "__main__":
     s = steps.add_parser("examples")
     s.add_argument("--limit", type=int, default=0, help="only this many stars, as a trial")
     s.add_argument("--allow-local", action="store_true", help="download even when not on Kaggle")
+    s = steps.add_parser("extra")
+    s.add_argument("--limit", type=int, default=0, help="only this many signals per source, as a trial")
+    s.add_argument("--allow-local", action="store_true", help="download even when not on Kaggle")
     steps.add_parser("relabel")
     s = steps.add_parser("measure")
     s.add_argument("--fits", type=int, default=150)
     s.add_argument("--inject-stars", type=int, default=150)
     args = parser.parse_args()
-    {"labels": run_labels, "examples": run_examples, "measure": run_measure,
+    {"labels": run_labels, "examples": run_examples, "extra": run_extra, "measure": run_measure,
      "relabel": run_relabel}[args.step](args)

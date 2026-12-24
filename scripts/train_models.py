@@ -17,7 +17,8 @@ import pandas as pd
 from skia.baseline import importance, train_trees, tree_probs
 from skia.config import CLASSES, MODEL_DIR
 from skia.dataset import load_examples, split_mask
-from skia.evaluate import finite, planet_auc, plot_confusion, plot_reliability, score
+from skia.evaluate import compare, finite, planet_auc, plot_confusion, plot_reliability, score
+from skia.extra import add_extra
 from skia.pipeline import MODEL_FILE
 from skia.train import KEPLER_FILE, macro_pr_auc, pretrain, train_ensemble
 from skia.vetting import rule_based_class
@@ -26,10 +27,20 @@ from skia.views import SCALARS
 
 def main(args):
     views, scalars, table, splits = load_examples()
+    first = len(table)   # rows after these are extra training data
+    views, scalars, table, real, injected = add_extra(views, scalars, table, splits)
     y = table["label"].map({c: i for i, c in enumerate(CLASSES)}).fillna(-1).to_numpy("int64")
     masks = {n: split_mask(table, splits, n) for n in ("train", "val", "test", "holdout")}
+    if any((m & (real | injected)).any() for m in masks.values()):
+        raise ValueError("Extra rows ended up in a split")
+    # What each model may learn from. Validation, test and held-out stars never change.
+    train_on = {"": masks["train"]}
+    if real.any():
+        train_on |= {"_more": masks["train"] | real, "_more_injected": masks["train"] | real | injected}
     for name, m in masks.items():
         print(f"{name:8s}", dict(zip(CLASSES, np.bincount(y[m], minlength=4).tolist())))
+    for name, m in train_on.items():
+        print(f"train{name:15s}", dict(zip(CLASSES, np.bincount(y[m], minlength=4).tolist())))
     seeds, epochs = (1, 8) if args.quick else (args.seeds, 100)
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -38,9 +49,12 @@ def main(args):
     rules = [rule_based_class(dict(zip(SCALARS, map(float, row)))) for row in scalars]
     probs["rules"] = np.eye(4)[[CLASSES.index(c) for c in rules]]
 
-    trees = train_trees(scalars, y, masks["train"])
+    for data, rows in train_on.items():
+        fitted = train_trees(scalars, y, rows)
+        probs[f"trees{data}"] = tree_probs(fitted, scalars)
+        if not data:
+            trees = fitted
     joblib.dump(trees, MODEL_DIR / "trees.joblib")
-    probs["trees"] = tree_probs(trees, scalars)
 
     pretrained = {}
     if not args.no_pretrain:
@@ -48,24 +62,32 @@ def main(args):
             print(f"\nPretraining the {arch} on Kepler")
             pretrained[arch] = pretrain(arch, args.kepler, epochs=min(epochs, 60))
 
-    plans = {"cnn": dict(arch="cnn")}
-    if pretrained:
-        plans["cnn_pretrained"] = dict(arch="cnn", pretrained=pretrained["cnn"])
     start = pretrained.get("cnn")
-    plans["cnn_no_centroid"] = dict(arch="cnn", pretrained=start, hidden=("centroid",))
-    plans["cnn_no_secondary"] = dict(arch="cnn", pretrained=start, hidden=("secondary",))
-    plans["transformer"] = dict(arch="transformer", pretrained=pretrained.get("transformer"))
+    best_cnn = "cnn_pretrained" if start else "cnn"
+    plans = {"cnn": dict(arch="cnn")}
+    plans |= {best_cnn + data: dict(arch="cnn", pretrained=start, data=data) for data in train_on}
+    plans |= {"transformer" + data: dict(arch="transformer", pretrained=pretrained.get("transformer"),
+                                         data=data) for data in train_on}
 
     ensembles = {}
-    for name, plan in plans.items():
+
+    def run(name, data="", **plan):
         print(f"\n{name}")
-        ensembles[name] = train_ensemble(views, scalars, y, masks["train"], masks["val"],
+        ensembles[name] = train_ensemble(views, scalars, y, train_on[data], masks["val"],
                                          seeds=seeds, epochs=epochs, **plan)
         probs[name] = ensembles[name].predict(views, scalars)[0]
 
-    val = {n: macro_pr_auc(y[masks["val"]], p[masks["val"]]) for n, p in probs.items()}
-    # Ablations explain the model. They are not candidates for the app.
-    best = max((n for n in ensembles if "_no_" not in n), key=val.get)
+    def on_validation(name):
+        return macro_pr_auc(y[masks["val"]], probs[name][masks["val"]])
+
+    for name, plan in plans.items():
+        run(name, **plan)
+    best = max(ensembles, key=on_validation)
+    # Ablations explain the CNN. They are not candidates for the app.
+    data = plans[max((n for n in plans if n.startswith("cnn")), key=on_validation)].get("data", "")
+    for view in ("centroid", "secondary"):
+        run(f"cnn_no_{view}", data, arch="cnn", pretrained=start, hidden=(view,))
+    val = {n: on_validation(n) for n in probs}
 
     tics = table["tic"].to_numpy()
     results = {}
@@ -88,6 +110,16 @@ def main(args):
                 "planet_roc_auc": {n: float(planet_auc(truth, p[rows])) for n, p in probs.items()},
                 "called_transit": {n: float((p[unexplained].argmax(1) == 0).mean()) for n, p in probs.items()}}
 
+    # The gain from the extra data, each model against its twin trained on the first dataset.
+    gains = {}
+    for name in probs:
+        twin = name.removesuffix("_injected").removesuffix("_more")
+        if twin != name:
+            parts = {"test": masks["test"], "holdout": masks["holdout"],
+                     "both": masks["test"] | masks["holdout"]}
+            gains[name] = {part: compare(y[m], probs[name][m], probs[twin][m], tics[m])
+                           for part, m in parts.items() if m.any()}
+
     chosen, test = ensembles[best], masks["test"]
     chosen.info |= {"name": best, "holdout_sectors": splits["holdout_sectors"]}
     chosen.save(MODEL_DIR / MODEL_FILE)
@@ -100,6 +132,9 @@ def main(args):
     summary = {
         "published": best, "quick_trial": args.quick, "holdout_sectors": splits["holdout_sectors"],
         "counts": {n: dict(zip(CLASSES, np.bincount(y[m], minlength=4).tolist())) for n, m in masks.items()},
+        "train_counts": {f"train{n}": dict(zip(CLASSES, np.bincount(y[m], minlength=4).tolist()))
+                         for n, m in train_on.items()},
+        "gain_from_extra_data": gains,
         "temperature": chosen.temperature, "ece_before_calibration": before["ece"],
         "models": results, "unexplained_false_positives": hard,
         "tree_importance": importance(trees, scalars[masks["val"]], y[masks["val"]]),
@@ -108,6 +143,7 @@ def main(args):
     out = table[["tic", "signal", "sector", "label", "source"]].copy()
     out[[f"p_{c}" for c in CLASSES]] = probs[best].round(4)
     out["split"] = np.select([split_mask(table, splits, n, labelled=False) for n in masks], list(masks), "")
+    out = out[:first]
     out.to_csv(MODEL_DIR / "predictions.csv", index=False)
 
     rows = []
@@ -118,8 +154,12 @@ def main(args):
                      "planet AUC": t.get("planet_roc_auc"), "ECE": t.get("ece"),
                      "held-out sectors macro-F1": h.get("macro_f1")})
     print("\n" + pd.DataFrame(rows).round(3).to_string(index=False))
+    for name, parts in gains.items():
+        for part, g in parts.items():
+            low, high = g["gain_95"]
+            print(f"{name:28s} {part:8s} macro-F1 {g['macro_f1_gain']:+.3f} ({low:+.3f} to {high:+.3f})")
     print(f"\nPublished to the app: {best}")
-    if val["trees"] > val[best]:
+    if max(v for n, v in val.items() if n.startswith("trees")) > val[best]:
         print("Note: the trees scored higher on validation than every network. Say so in the report.")
 
 

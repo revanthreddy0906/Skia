@@ -46,6 +46,21 @@ def bootstrap(y, probs, tics, metric, n=500, seed=0):
     return [float(v) for v in np.nanpercentile(scores, [2.5, 97.5])]
 
 
+def compare(y, probs, reference, tics, n=2000, seed=0) -> dict:
+    """Macro-F1 of one model minus another on the SAME stars, with a 95% interval.
+
+    Resampling the stars once for both models removes the luck of the draw they share, so
+    this is a sharper test than checking whether two separate intervals overlap.
+    """
+    both = np.stack([probs, reference], axis=1)
+
+    def difference(y, both):
+        return macro_f1(y, both[:, 0]) - macro_f1(y, both[:, 1])
+
+    return {"macro_f1_gain": float(difference(y, both)),
+            "gain_95": bootstrap(y, both, tics, difference, n, seed)}
+
+
 def macro_f1(y, probs):
     present = np.unique(y)
     return f1_score(y, probs.argmax(1), labels=present, average="macro", zero_division=0)
