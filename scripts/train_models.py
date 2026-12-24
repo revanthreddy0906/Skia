@@ -18,7 +18,7 @@ from skia.baseline import importance, train_trees, tree_probs
 from skia.config import CLASSES, MODEL_DIR
 from skia.dataset import load_examples, split_mask
 from skia.evaluate import compare, finite, planet_auc, plot_confusion, plot_reliability, score
-from skia.extra import add_extra
+from skia.extra import add_extra, masks_without_extra
 from skia.pipeline import MODEL_FILE
 from skia.train import KEPLER_FILE, macro_pr_auc, pretrain, train_ensemble
 from skia.vetting import rule_based_class
@@ -30,9 +30,7 @@ def main(args):
     first = len(table)   # rows after these are extra training data
     views, scalars, table, real, injected = add_extra(views, scalars, table, splits)
     y = table["label"].map({c: i for i, c in enumerate(CLASSES)}).fillna(-1).to_numpy("int64")
-    masks = {n: split_mask(table, splits, n) for n in ("train", "val", "test", "holdout")}
-    if any((m & (real | injected)).any() for m in masks.values()):
-        raise ValueError("Extra rows ended up in a split")
+    masks = masks_without_extra(table, splits, real | injected)
     # What each model may learn from. Validation, test and held-out stars never change.
     train_on = {"": masks["train"]}
     if real.any():

@@ -136,6 +136,12 @@ def test_add_extra_puts_new_rows_last_and_out_of_the_splits(tmp_path, monkeypatc
     assert len(t) == len(s) == len(v["local"]) == 4 and s[2, 0] == 1
     assert real.tolist() == [False, False, True, False]
     assert injected.tolist() == [False, False, False, True]
+    # Row 2 is another sector of training star 4. It is extra data, not part of the split.
+    masks = extra.masks_without_extra(t, splits, real | injected)
+    assert masks["train"].tolist() == [True, False, False, False]
+    assert masks["val"].tolist() == [False, True, False, False]
+    with pytest.raises(ValueError, match="evaluation"):
+        extra.masks_without_extra(t.assign(tic=[4, 1, 2, 9]), splits, real | injected)
 
 
 def test_compare_is_paired():

@@ -313,3 +313,17 @@ def add_extra(views, scalars, table, splits):
     views = {k: np.concatenate([v, more_views[k]]) for k, v in views.items()}
     table = pd.concat([table, more.reindex(columns=table.columns)], ignore_index=True)
     return views, np.concatenate([scalars, more_scalars]), table, real, injected
+
+
+def masks_without_extra(table, splits, extra) -> dict:
+    """Rows of each split, first dataset only.
+
+    Further sectors of a training star carry its number, so they look like training rows. They
+    must not count as such: the model trained on the first dataset alone would learn from them.
+    """
+    from .dataset import split_mask
+
+    masks = {n: split_mask(table, splits, n) for n in ("train", "val", "test", "holdout")}
+    if any((masks[n] & extra).any() for n in ("val", "test", "holdout")):
+        raise ValueError("Extra rows ended up in the evaluation")
+    return {n: m & ~extra for n, m in masks.items()}
