@@ -45,11 +45,13 @@ Your Mac only sends the notebooks and receives a few MB back.
 ```bash
 uv run kaggle auth login                                   # once
 uv run python scripts/kaggle_run.py build --user YOU       # dataset, CPU
-uv run python scripts/kaggle_run.py train --user YOU       # models, GPU, after build finishes
+uv run python scripts/kaggle_run.py more --user YOU        # extra training data, CPU (needed by train)
+uv run python scripts/kaggle_run.py train --user YOU       # models, GPU, after both finish
 uv run python scripts/kaggle_run.py fetch --user YOU       # model and scores into models/
 ```
 
-The first two start running on Kaggle at once. Both clone the `main` branch, so push first.
+The first three start running on Kaggle at once and clone the `main` branch, so push first.
+`train --first-data-only` skips the extra data. `fetch` replaces the app's model, so compare first.
 Never commit a Kaggle token: `kaggle.json` and `.env` are ignored by git.
 
 ## Results
@@ -97,6 +99,28 @@ Brackets are 95% ranges, with 83 to 91 planets per row. The one-sector figure at
 higher than the 34% above because stars with many sectors are a different sample: compare within
 this table only. The thresholds were chosen on 60 other stars. From 3 Earth radii up, one sector
 already does most of the work. `scripts/measure_sectors.py` repeats the measurement.
+
+## Did more training data help? No
+
+We added 4,221 real examples and 739 made-up planets to the 1,709 training signals, then trained
+every model again. The validation, test and unseen-sector stars were exactly the same as before.
+Each row compares a model with the same recipe trained on the first dataset alone, in the same run.
+
+| Model | Macro F1, test | Macro F1, unseen sectors | Change on both together (95% range) |
+|---|---|---|---|
+| CNN, pretrained, first data | 0.86 | 0.76 | |
+| + real examples | 0.85 | 0.77 | -0.004 (-0.031 to +0.025) |
+| + real examples and hidden planets | 0.85 | 0.77 | -0.003 (-0.030 to +0.023) |
+
+- **The app keeps its first model.** Against that exact model (0.87 and 0.79), the best new one
+  changes macro F1 by -0.017 (-0.045 to +0.010). It also calls 22% of the unexplained false
+  positives transits, where the app's model calls 12%.
+- **Shallow transits did not improve:** 11 of 24 found in the unseen sectors, against 10 before.
+- **Rerunning the same recipe moved the scores by 0.01 to 0.03,** so gaps that small mean nothing here.
+- Blends for training went from 182 to 1,064. The new ones are stars 6 to 63 arcsec from a known
+  eclipsing binary whose period our search finds in their light curve. The centroid was not used.
+
+Full numbers are in `models/more-data/`. To repeat it, run `kaggle_run.py more`, then `train`.
 
 ## Why it decided
 
@@ -174,6 +198,7 @@ src/skia/centroid.py     which star dimmed: centroids and difference image
 src/skia/views.py        one signal -> network inputs (shared by training and the app)
 src/skia/vetting.py      rule-based checks
 src/skia/dataset.py      build examples in parallel, freeze the splits
+src/skia/extra.py        more training examples, kept away from the test stars
 src/skia/model.py        multi-view CNN, and the transformer experiment
 src/skia/train.py        Kepler pretraining, fine-tuning, ensemble, calibration
 src/skia/explain.py      what drove each answer
@@ -195,5 +220,6 @@ Tests: `uv sync --all-extras && uv run pytest`
 - Light curves: TESS mission, from MAST.
 - Eclipsing binaries: Prša et al. 2022, [doi:10.17909/t9-9gm4-fx30](https://dx.doi.org/10.17909/t9-9gm4-fx30), CC BY 4.0.
 - Kepler pretraining set: [bingbangboom/exoplanet-transit-detection](https://huggingface.co/datasets/bingbangboom/exoplanet-transit-detection), CC BY 4.0.
+- Known variable stars: AAVSO VSX, through [juliensimon/aavso-vsx-variable-stars](https://huggingface.co/datasets/juliensimon/aavso-vsx-variable-stars). It includes Gaia DR3 binaries (ESA/Gaia/DPAC).
 - Search: Hippke & Heller 2019 (TLS). Detrending: Hippke et al. 2019 (wotan).
 - Bundled in the app: uPlot (MIT), Familjen Grotesk and Atkinson Hyperlegible Next (OFL).
