@@ -46,6 +46,26 @@ def bootstrap(y, probs, tics, metric, n=500, seed=0):
     return [float(v) for v in np.nanpercentile(scores, [2.5, 97.5])]
 
 
+def wilson(hits) -> dict:
+    """Share, count and 95% Wilson interval."""
+    n, z = len(hits), 1.96
+    if not n:
+        return {"share": None, "count": 0, "low": None, "high": None}
+    p = float(np.mean(hits))
+    middle, half = p + z * z / 2 / n, z * np.sqrt(p * (1 - p) / n + z * z / 4 / n**2)
+    return {"share": round(p, 4), "count": n, "low": round((middle - half) / (1 + z * z / n), 4),
+            "high": round((middle + half) / (1 + z * z / n), 4)}
+
+
+def bootstrap_table(table, metric, n=1000, seed=0):
+    """95% interval of metric(table) from resampling stars (column `tic`)."""
+    rng = np.random.default_rng(seed)
+    rows_of = [np.flatnonzero(table["tic"].to_numpy() == t) for t in table["tic"].unique()]
+    got = [metric(table.iloc[np.concatenate([rows_of[i] for i in rng.integers(0, len(rows_of), len(rows_of))])])
+           for _ in range(n)]
+    return [round(float(v), 4) for v in np.percentile(got, [2.5, 97.5])]
+
+
 def compare(y, probs, reference, tics, n=2000, seed=0) -> dict:
     """Macro-F1 of one model minus another on the SAME stars, with a 95% interval.
 

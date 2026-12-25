@@ -132,7 +132,18 @@ input[type=range] { width: 100%; accent-color: var(--umbra); }
 .confusion { width: auto; }
 .confusion td, .confusion th { padding: .5rem .9rem; }
 
+/* One page about one candidate, made to print on A4 */
+.sheet { display: grid; gap: 1.4rem; max-width: 60rem; }
+.sheet header { display: grid; gap: .5rem; }
+.sheet h1 { font-size: 2.6rem; }
+.sheet h2 { font-size: 1.2rem; margin-bottom: .5rem; }
+.sheet-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1.4rem 2rem; }
+.sheet .wide { grid-column: 1 / -1; }
+.sheet th { font-weight: 400; white-space: nowrap; }
+.doubts { margin: 0; padding-left: 1.2rem; }
+
 @media (max-width: 860px) {
+  .sheet-grid { grid-template-columns: minmax(0, 1fr); }
   .hero, .main-view, .two, .three { grid-template-columns: minmax(0, 1fr); }
   .hero figure { order: -1; max-width: 26rem; }
   .main-view > div:first-child { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -141,4 +152,18 @@ input[type=range] { width: 100%; accent-color: var(--umbra); }
 }
 @media (prefers-reduced-motion: reduce) {
   .working .planet { animation: none; }
+}
+@page { size: A4; margin: 11mm; }
+@media print {
+  body { background: #fff; font-size: 9.5pt; line-height: 1.4; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .top, footer, .noprint, .skip { display: none; }
+  main { width: 100%; padding: 0; min-height: 0; }
+  .panel { padding: 0; }
+  .sheet { gap: .8rem; }
+  .sheet h1 { font-size: 20pt; }
+  .sheet h2 { font-size: 12pt; margin-bottom: .2rem; }
+  .sheet-grid { gap: .9rem 1.6rem; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  .sheet section { break-inside: avoid; }
+  .sheet th, .sheet td { padding-block: .25rem; }
+  .note, .legend, .soft { font-size: 8.5pt; }
 }

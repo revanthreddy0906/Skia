@@ -228,6 +228,18 @@ def predictions():
     return json.loads(df.to_json(orient="records"))
 
 
+@app.get("/api/candidates")
+def candidates():
+    """Unconfirmed TESS candidates, ranked, and how the ranking was checked."""
+    import pandas as pd
+
+    table, check = MODEL_DIR / "candidates.csv", MODEL_DIR / "candidates.json"
+    if not (table.exists() and check.exists()):
+        return {"check": None, "rows": []}
+    return {"check": json.loads(check.read_text()),
+            "rows": json.loads(pd.read_csv(table).to_json(orient="records"))}
+
+
 @app.get("/")
 def index():
     return FileResponse(WEB_DIR / "index.html")
