@@ -19,7 +19,8 @@ reads `models/skia.pt`. Without that file it falls back to fixed rules and shows
 4. **Describe** each signal as six views (whole orbit, dip, half an orbit later, odd dips, even
    dips, centroid) and 19 numbers.
 5. **Classify** with an ensemble of small networks, with calibrated probabilities.
-6. **Fit** transits with batman and emcee: period, depth and duration with 68% ranges.
+6. **Explain** the answer: what counted for and against it, and which part of the curve mattered.
+7. **Fit** transits with batman and emcee: period, depth and duration with 68% ranges.
 
 ## Run the app
 
@@ -97,6 +98,40 @@ higher than the 34% above because stars with many sectors are a different sample
 this table only. The thresholds were chosen on 60 other stars. From 3 Earth radii up, one sector
 already does most of the work. `scripts/measure_sectors.py` repeats the measurement.
 
+## Why it decided
+
+The app shows two things for every signal, both measured by changing the model's inputs and asking
+it again (Shapley values, in `src/skia/explain.py`):
+
+- **What counted.** Seven kinds of evidence cover every input exactly once. Each is swapped for that
+  of 40 real training signals, ten per class, in all 128 combinations. The bars add up exactly to
+  how far this signal's log-odds sit from the average with everything swapped.
+- **Where on the curve.** The folded curve is cut into stretches a third of a dip long, and they are
+  flattened in 32 random orders. The measured numbers stay as they are.
+
+Do they reflect the model? Checked on 116 signals from test stars and unseen sectors:
+
+| Change to the input | Average probability of the chosen class |
+|---|---|
+| None | 87% |
+| Flatten the marked stretches (four on average) | 57% |
+| Flatten as many random stretches | 85% |
+| Flatten everything except the marked stretches | 82% |
+| Flatten everything except as many random stretches | 59% |
+
+- **Planted causes are named.** In 23 real transits a second eclipse, unequal dips or a
+  moving centre of light was added. The matching evidence moved most in 23, 20 and 23 of them.
+- **It depends on what the network learned.** Networks with random weights give unrelated
+  highlights (correlation 0.0). A second run with other random orders agrees (0.95).
+- **Eclipses are decided by the numbers more than by the picture.** Flattening every curve
+  only lowers their score from 94% to 88%. The app says so when that happens.
+- **A planted centroid shift of 2 pixels usually made the model say eclipse, not blend** (18 of 23).
+  The explanation shows this faithfully. It is a weakness of the model.
+
+An explanation says what the model used, not whether it is right. Flattened curves are also unlike
+anything seen in training, so read the percentages as a guide. `scripts/check_explanations.py`
+repeats the check in the table on the full dataset.
+
 ## Choices worth defending
 
 - **Blend labels do not use the centroid.** They come from follow-up observers' notes on ExoFOP. The
@@ -114,8 +149,9 @@ already does most of the work. `scripts/measure_sectors.py` repeats the measurem
 - Periods from 0.4 to 13 days, also when sectors are combined.
 - The model was trained on single sectors. For combined sectors it judges each one that shows the dip
   clearly and averages. Fainter dips are judged from the joined data, which it was not trained for,
-  so read those probabilities with care. A check on 120 training stars found no large loss (31 of 35
-  blends still called blends), but no unseen stars were used for this.
+  so read those probabilities with care. For an average, the reasons shown are those of the sector
+  most sure of the answer. A check on 120 training stars found no large loss (31 of 35 blends still
+  called blends), but no unseen stars were used for this.
 - Combining needs a steady rhythm: a planet whose transits come early or late by hours is smeared out.
 - The eclipsing binary catalogue contains some blends. The build prints how many of its dips sit
   over a pixel from the target, and leaves the labels alone.
@@ -140,6 +176,7 @@ src/skia/vetting.py      rule-based checks
 src/skia/dataset.py      build examples in parallel, freeze the splits
 src/skia/model.py        multi-view CNN, and the transformer experiment
 src/skia/train.py        Kepler pretraining, fine-tuning, ensemble, calibration
+src/skia/explain.py      what drove each answer
 src/skia/baseline.py     boosted trees on the numbers only
 src/skia/evaluate.py     per-class scores, intervals, calibration, figures
 src/skia/transit_fit.py  batman + emcee

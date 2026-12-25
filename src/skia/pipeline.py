@@ -9,12 +9,12 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import multisector, vetting
+from . import explain, multisector, vetting
 from .centroid import difference_image
 from .config import CLASSES, MIN_SDE, MIN_SNR, MODEL_DIR
 from .preprocess import bin_time, clean, detrend, fold
 from .search import match_period, search
-from .views import N_LOCAL, make_example
+from .views import N_GLOBAL, N_LOCAL, bin_median, make_example
 
 MODEL_FILE = "skia.pt"
 
@@ -56,16 +56,17 @@ def classify(example: dict) -> dict:
     }
 
 
-def classify_sectors(sectors: list[dict], example: dict, signal) -> dict:
-    """Classify a signal found in several sectors together.
+def classify_sectors(sectors: list[dict], example: dict, signal) -> tuple[dict, dict]:
+    """Classify a signal found in several sectors together: (answer, example to explain).
 
     The model learned from single sectors. When single sectors show the dip clearly, it
     judges each of them and the answers are averaged, which keeps it inside what it has
-    seen. Only a dip too faint for that is judged from all sectors joined.
+    seen. Only a dip too faint for that is judged from all sectors joined. An average has
+    no single input to explain, so that is the sector most sure of the answer.
     """
     joined = classify(example)
     if joined["probabilities"] is None:
-        return joined
+        return joined, example
     answers = []
     for lc in sectors:
         try:
@@ -73,12 +74,44 @@ def classify_sectors(sectors: list[dict], example: dict, signal) -> dict:
         except ValueError:
             continue
         if 10 ** one["named"]["log_snr"] >= MIN_SNR:
-            answers.append(classify(one))
+            answers.append((classify(one), one, lc["sector"]))
     if len(answers) < 2:
-        return joined
+        return joined, example
     for key in ("probabilities", "spread"):
-        joined[key] = {c: round(float(np.mean([a[key][c] for a in answers])), 4) for c in CLASSES}
-    return {**joined, "class": max(CLASSES, key=joined["probabilities"].get), "sectors_judged": len(answers)}
+        joined[key] = {c: round(float(np.mean([a[key][c] for a, _, _ in answers])), 4) for c in CLASSES}
+    name = max(CLASSES, key=joined["probabilities"].get)
+    _, surest, sector = max(answers, key=lambda a: a[0]["probabilities"][name])
+    return {**joined, "class": name, "sectors_judged": len(answers), "explained_sector": sector}, surest
+
+
+def why(example: dict, signal) -> dict | None:
+    """What drove the model's answer: see explain.py. None when there is no model."""
+    model = load_model()
+    if model is None:
+        return None
+    import torch
+
+    # The search library leaves the thread count at "all cores". Two analyses at once then
+    # fight over them, and thousands of small network calls take minutes instead of a second.
+    torch.set_num_threads(1)
+    # Thousands of small questions: not worth a turn on a shared GPU.
+    model = getattr(model, "on_cpu", model)
+    views, scalars = example["views"], example["scalars"]
+    h = explain.highlights(model, views, scalars, signal.period_d, signal.dur_d)
+    half = len(h["value"]) // 2
+    parts = {
+        kind: [{"hours": _number(c * 24, 4), "length": _number(w * 24, 4), "push": _number(v, 3),
+                "key": bool(k)}
+               for c, w, v, k in zip(*(h[name][part] for name in ("centre_d", "length_d", "value", "key")))]
+        for kind, part in (("brightness", slice(half)), ("position", slice(half, None)))}
+    background, kinds = explain.load_background(), None
+    if background:
+        kinds = explain.evidence(model, views, scalars, background, CLASSES.index(h["class"]))["kinds"]
+    return {
+        "class": h["class"], "stretches": parts,
+        "evidence": kinds and {name: _number(v, 3) for name, v in kinds.items()},
+        **{name: _number(h[name], 4) for name in ("probability", "without_key", "only_key", "all_flat")},
+    }
 
 
 def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None,
@@ -111,13 +144,15 @@ def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None
         except ValueError as err:
             results.append({"ephemeris": _ephemeris(signal), "error": str(err)})
             continue
+        answer, explained = (classify_sectors(sectors, example, signal) if sectors
+                             else (classify(example), example))
         entry = {
             "ephemeris": _ephemeris(signal), "significant": bool(sectors or signal.snr >= MIN_SNR),
-            "classification": classify_sectors(sectors, example, signal) if sectors else classify(example),
+            "classification": answer,
             "centroid": {k: _number(example["centroid"].get(k), 4)
                          for k in ("offset_px", "offset_sigma", "error_px")},
             "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),
-            "folded": _folded(example, signal), "fit": None, "fit_error": None, "pixels": None,
+            "folded": _folded(example, signal), "why": why(explained, signal), "fit": None, "fit_error": None, "pixels": None,
         }
         if fit and entry["classification"]["class"] == "transit":
             progress(f"Fitting a transit model to signal {i}")
@@ -188,6 +223,8 @@ def _folded(example, signal) -> dict:
         # The network's centroid input, turned back into pixels.
         "centroid_px": [_numbers(3 * np.arctanh(np.clip(v, -0.99, 0.99)), 3)
                         for v in example["views"]["centroid"]],
+        "orbit_hours": _numbers(((np.arange(N_GLOBAL) + 0.5) / N_GLOBAL - 0.5) * signal.period_d * 24, 4),
+        "orbit": _numbers(bin_median(phase, flat, N_GLOBAL, signal.period_d / 2)),
         "depth": _number(depth),
     }
 
