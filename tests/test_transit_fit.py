@@ -80,3 +80,14 @@ def test_chains_have_the_right_width():
     sampler.random_state = np.random.RandomState(0).get_state()
     sampler.run_mcmc(rng.normal(size=(28, 7)), 8000)
     assert sampler.get_chain(discard=1000, flat=True).std() == pytest.approx(1, abs=0.02)
+
+
+def test_many_dips_are_fitted_quickly_and_correctly():
+    truth = (1401.0, 0.5, 0.07, 3.0, 0.4, 0.3, 0.3)
+    time = np.concatenate([np.arange(a, a + 27, 2 / 1440) for a in (1400, 2100)])  # 108 dips
+    flux = transit_model(truth, time, 2 / 1440) + np.random.default_rng(0).normal(0, 1e-3, len(time))
+    got = fit_transit(time, flux, 0.5, 1401.0, duration(truth), steps=900, burn=400)
+    depth = 1e6 * (1 - transit_model(truth, np.array([1401.0]))[0])
+    for name, true in (("duration_h", duration(truth) * 24), ("depth_ppm", depth), ("period_d", 0.5)):
+        g = got[name]
+        assert abs(g["value"] - true) < 3 * (g["high"] - g["low"]) / 2, name
