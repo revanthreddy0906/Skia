@@ -4,6 +4,9 @@
     python scripts/compare_unlabelled.py --quick     one network each, few epochs, as a trial
     python scripts/compare_unlabelled.py --pretrain-only     stop before the labelled data is needed
 
+Finished networks are reused, so delete models/unlabelled/*.pt to start afresh. On a CPU, run
+--train-only once per architecture side by side (--archs cnn, and so on), then the script itself.
+
 Needs the labelled dataset (examples.npz) and the signals from build_unlabelled.py. Writes to
 models/unlabelled/ and NEVER replaces the app's model.
 
@@ -76,9 +79,12 @@ def learn_without_labels(archs, epochs) -> dict:
 
 
 def main(args):
+    global OUT
+    if args.quick:   # a trial must not leave networks that the full run would reuse
+        OUT = OUT / "quick"
     archs = args.archs.split(",")
     OUT.mkdir(parents=True, exist_ok=True)
-    learned = learn_without_labels(archs, args.pretrain_epochs)
+    learned = learn_without_labels(archs, 6 if args.quick else args.pretrain_epochs)
     if args.pretrain_only:
         return
     views, scalars, table, _ = load_examples()
@@ -93,9 +99,10 @@ def main(args):
     for arch in archs:
         free, own = learned[arch]["path"], dict(unlabelled=True, scaler=learned[arch]["scaler"])
         print(f"\nPretraining the {arch} on Kepler, from nothing and from the unlabelled network")
-        known = pretrain(arch, out=OUT / f"kepler_{arch}.pt", epochs=min(epochs, 60), kepler=kepler)
-        both = pretrain(arch, out=OUT / f"both_{arch}.pt", epochs=min(epochs, 60), kepler=kepler,
-                        start=free)
+        known, both = OUT / f"kepler_{arch}.pt", OUT / f"both_{arch}.pt"
+        for path, start in ((known, None), (both, free)):
+            if not path.exists():
+                pretrain(arch, out=path, epochs=min(epochs, 60), kepler=kepler, start=start)
         plans |= {
             arch: dict(arch=arch, pretrained=known),      # today's recipe, the twin of the rest
             f"{arch}_unlabelled": dict(arch=arch, pretrained=free, lr_pretrained=2.5e-4, **own),
@@ -104,10 +111,17 @@ def main(args):
     live = Ensemble.load(MODEL_DIR / "skia.pt")
     probs, ensembles = {LIVE: live.predict(views, scalars)[0]}, {}
     for name, plan in plans.items():
+        if args.recipe not in (None, name):
+            continue
         print(f"\n{name}")
-        ensembles[name] = train_ensemble(views, scalars, y, masks["train"], masks["val"],
-                                         seeds=seeds, epochs=epochs, **plan)
+        path = OUT / f"ensemble_{name}.pt"
+        if not path.exists():
+            train_ensemble(views, scalars, y, masks["train"], masks["val"], seeds=seeds, epochs=epochs,
+                           **plan).save(path)
+        ensembles[name] = Ensemble.load(path)
         probs[name] = ensembles[name].predict(views, scalars)[0]
+    if args.train_only:
+        return
     val = {n: macro_pr_auc(y[masks["val"]], p[masks["val"]]) for n, p in probs.items()}
     candidates = [n for n in plans if "_unlabelled" in n]
     best = max(candidates, key=val.get)
@@ -161,8 +175,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--pretrain-only", action="store_true")
+    parser.add_argument("--train-only", action="store_true", help="save the networks but score nothing")
+    parser.add_argument("--recipe", help="with --train-only: just this one")
     parser.add_argument("--pretrain-epochs", type=int, default=100)
     parser.add_argument("--seeds", type=int, default=5)
     parser.add_argument("--archs", default="cnn,transformer,transformer_large")
     parser.add_argument("--kepler", default=KEPLER_FILE, help="the Kepler set: a path, hf:// address or .npz copy")
-    main(parser.parse_args())
+    args = parser.parse_args()
+    if args.recipe and not args.train_only:
+        parser.error("--recipe needs --train-only")
+    main(args)
