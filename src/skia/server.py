@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import confidence, pipeline
+from . import confidence, multisector, pipeline
 from .config import DATA_DIR, MODEL_DIR
 from .download import fetch_key, fetch_pixels, find_sectors
 from .views import EARTH_RADII_PER_SUN
@@ -41,7 +41,7 @@ lock = threading.Lock()
 
 class Analyze(BaseModel):
     tic: int = Field(gt=0, lt=10**11)
-    sector: int = Field(gt=0, lt=1000)
+    sector: int | None = Field(default=None, gt=0, lt=1000)  # None: several sectors together
     pixels: bool = False
 
 
@@ -114,8 +114,39 @@ def sectors(tic: int):
         raise HTTPException(502, "NASA's archive did not answer. Try again in a minute.") from err
 
 
+def analyze_together(tic: int, progress) -> dict:
+    """Up to MAX_SECTORS sectors of one star, searched as one."""
+    progress("Looking up the star's sectors")
+    found = find_sectors(tic)
+    if not found:
+        raise ValueError(f"TIC {tic} has no 2-minute data")
+    if len(found) == 1:
+        raise ValueError(f"TIC {tic} has only one sector, so there is nothing to combine")
+    chosen = multisector.choose_sectors(found)
+    saved = RESULT_DIR / f"tic{tic}_s{'-'.join(map(str, chosen))}_{VERSION}.json"
+    if saved.exists():
+        return json.loads(saved.read_text())
+    progress(f"Fetching {len(chosen)} sectors from NASA")
+    with ThreadPoolExecutor(4) as pool:
+        lcs = list(pool.map(lambda s: fetch_key(tic, s, found[s], allow_local=True), chosen))
+    result = pipeline.analyze(lcs, progress=progress)
+    save(saved, result)
+    return result
+
+
+def save(path: Path, result: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(f".{uuid.uuid4().hex}.part")
+    part.write_text(json.dumps(result, allow_nan=False))
+    part.replace(path)
+
+
 @app.post("/api/analyze", status_code=202)
 def analyze(request: Analyze):
+    if request.sector is None:
+        if request.pixels:
+            raise HTTPException(422, "The pixel check needs one sector")
+        return start(lambda progress: analyze_together(request.tic, progress))
     name = f"tic{request.tic}_s{request.sector:04d}_{VERSION}{'_px' if request.pixels else ''}.json"
     saved = RESULT_DIR / name
 
@@ -126,10 +157,7 @@ def analyze(request: Analyze):
         lc = light_curve(request.tic, request.sector)
         pixels = (lambda: fetch_pixels(request.tic, request.sector)) if request.pixels else None
         result = pipeline.analyze(lc, fetch_pixels=pixels, progress=progress)
-        saved.parent.mkdir(parents=True, exist_ok=True)
-        part = saved.with_suffix(f".{uuid.uuid4().hex}.part")
-        part.write_text(json.dumps(result, allow_nan=False))
-        part.replace(saved)
+        save(saved, result)
         return result
 
     return start(work)
@@ -180,7 +208,7 @@ def job(job_id: str):
 def metrics():
     """What training measured, or null before any model is published. Never made-up numbers."""
     out = {}
-    for name in ("metrics", "measurements"):
+    for name in ("metrics", "measurements", "sector_measurements"):
         path = MODEL_DIR / f"{name}.json"
         out[name] = json.loads(path.read_text()) if path.exists() else None
     out["confidence"] = confidence.load(MODEL_DIR / pipeline.MODEL_FILE)

@@ -26,6 +26,8 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const fmt = (v, digits = 3) => v == null || !isFinite(v) ? "unknown" : Number(v).toLocaleString("en", { maximumSignificantDigits: digits });
 const fixed = (v, n) => v == null ? "unknown" : Number(v).toFixed(n);
 
+const MOST_SECTORS = 8;  // as MAX_SECTORS on the server
+
 let ticket = 0;          // changes on every navigation, so late answers are ignored
 let charts = [];
 
@@ -280,7 +282,8 @@ function home() {
       const { sectors } = await api(`/api/stars/${tic}/sectors`);
       if (mine !== ticket) return;
       out.innerHTML = sectors.length
-        ? `<p>TESS watched this star in ${sectors.length} sector${sectors.length > 1 ? "s" : ""}, about 27 days each. Choose one to search.</p>
+        ? `<p>TESS watched this star in ${sectors.length} sector${sectors.length > 1 ? "s" : ""}, about 27 days each. ${sectors.length > 1 ? "Search them together to find smaller planets, or choose one." : "Choose it to search."}</p>
+           ${sectors.length > 1 ? `<p style="margin:.7rem 0"><button type="button" class="button" data-s="all">Search ${sectors.length > MOST_SECTORS ? `${MOST_SECTORS} sectors` : sectors.length === 2 ? "both sectors" : `all ${sectors.length} sectors`} together</button></p>` : ""}
            <div class="sectors">${sectors.map((s) => `<button type="button" data-s="${s}">${s}</button>`).join("")}</div>`
         : `<p class="error">TESS has no 2-minute data for TIC ${tic}. Check the number, or try a star from the list below.</p>`;
       out.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => { location.hash = `#/star/${tic}/${b.dataset.s}`; }));
@@ -303,8 +306,8 @@ async function star(tic, sector, pixels = false) {
   const mine = ticket;
   showWorking(`Searching TIC ${tic}`);
   try {
-    const r = await follow(post("/api/analyze", { tic: +tic, sector: +sector, pixels }), mine);
-    if (r) result(r, `TIC ${tic}, sector ${sector}`, () => star(tic, sector, true));
+    const r = await follow(post("/api/analyze", { tic: +tic, sector: sector === "all" ? null : +sector, pixels }), mine);
+    if (r) result(r, `TIC ${tic}, sector${r.star.sectors ? "s " + r.star.sectors.join(", ") : " " + sector}`, r.star.sectors ? null : () => star(tic, sector, true));
   } catch (err) { if (mine === ticket) showError(err); }
 }
 
@@ -325,6 +328,13 @@ function leaning(c) {
   return `It leans towards ${CLASS_TEXT[a].split(":")[0]} (${share(a)}), then ${CLASS_TEXT[b].split(":")[0]} (${share(b)}).`;
 }
 
+/** How the probabilities came about, and when they are enough to name a cause. */
+function judged(c, r) {
+  const best = c.sure === false ? "" : `Skia's best reading is ${CLASS_TEXT[c.class]}. `;
+  if (c.joined) return `${best}The dip is too faint to judge in single sectors, which is what the networks learned from. ${c.sure === false ? "Skia names no cause for such dips, because its answers on joined sectors have not been checked on unseen stars." : "Read these numbers with care."}`;
+  return `${best}${c.sectors_judged ? `This is the average over the ${c.sectors_judged} sectors that show the dip clearly. ` : ""}${r.model.sure_from ? `Skia names a cause only when a bar reaches the ${(100 * r.model.sure_from).toFixed(0)}% line, because <a href="#/results">its weaker answers are often wrong</a>.` : ""}`;
+}
+
 function result(r, title, addPixels, extra = "") {
   clearCharts();
   const s = r.star;
@@ -333,7 +343,7 @@ function result(r, title, addPixels, extra = "") {
   main.innerHTML = `<div class="result">
     <header class="verdict"><p class="soft">${esc(title)}${facts.length ? `. Star: ${facts.join(", ")}.` : ""}</p><h1>${verdict(r)}</h1>${usable[0]?.classification.sure === false ? `<p>${leaning(usable[0].classification)}</p>` : ""}${extra}
       ${usable.length > 1 ? `<div class="tabs" role="tablist" aria-label="Signals">${usable.map((x, i) => `<button role="tab" aria-selected="${!i}" data-i="${i}">Every ${fmt(x.ephemeris.period_d, 4)} days</button>`).join("")}</div>` : ""}
-      ${r.signals.length > usable.length ? `<p class="soft">${r.signals.length - usable.length} further signal could not be judged from one sector.</p>` : ""}
+      ${r.signals.length > usable.length ? `<p class="soft">${r.signals.length - usable.length} further signal could not be judged from ${s.sectors ? "these sectors" : "one sector"}.</p>` : ""}
     </header>
     <div id="signal"></div>
     <section class="stack"><h2>The whole light curve</h2>
@@ -341,7 +351,7 @@ function result(r, title, addPixels, extra = "") {
         <div class="legend"><span><i style="background:${css("--ink")}"></i>Brightness</span><span><i style="background:${css("--eclipse")}"></i>Slow trend, removed before searching</span>${r.light_curve.momentum_dumps.length ? "<span>Ticks at the bottom: thruster firings, which can fake a dip</span>" : ""}</div></div>
       <div class="panel"><h3>With the slow trend removed</h3><div class="chart" id="flat"></div><p class="readout"></p>${usable.some((x) => x.why) ? `<p class="note">Purple marks the moments that pushed hardest towards this signal's class.</p>` : ""}</div>
       <div class="panel"><h3>How well each period explains the dips</h3><div class="chart" id="power"></div><p class="readout"></p>
-        <p class="note">The dashed line is the detection threshold, SDE ${r.min_sde}. In pure random noise, about one star in a hundred would pass it.</p></div>
+        <p class="note">${s.sectors ? `The dashed line is the detection threshold, ${r.min_sde}. Strength is the combined signal to noise of all the dips but the strongest one, so a single glitch cannot reach it.` : `The dashed line is the detection threshold, SDE ${r.min_sde}. In pure random noise, about one star in a hundred would pass it.`}</p></div>
       <p class="row"><button class="link" id="save" type="button">Download these results (JSON)</button>${addPixels && usable.length && !usable[0].pixels ? `<button class="link" id="px" type="button">Check the pixels too (50 MB download on the server)</button>` : ""}</p>
     </section></div>`;
 
@@ -361,7 +371,7 @@ function result(r, title, addPixels, extra = "") {
     series: [{ data: dimming(lc.flat), colour: css("--ink"), points: 2.5 }],
     read: (i) => lc.flat[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flat[i] - 1) * 100, 3)}%` });
   const pg = r.periodogram;
-  if (pg) chart(main.querySelector("#power"), { x: pg.period, xLabel: "Period (days)", yLabel: "Strength (SDE)", height: 210, hline: r.min_sde,
+  if (pg) chart(main.querySelector("#power"), { x: pg.period, xLabel: "Period (days)", yLabel: s.sectors ? "Strength" : "Strength (SDE)", height: 210, hline: r.min_sde,
     series: [{ data: pg.power, colour: css("--ink"), width: 1.5 }], read: (i) => `${fixed(pg.period[i], 4)} days: ${fixed(pg.power[i], 1)}` });
 
   main.querySelector("#save").addEventListener("click", () => {
@@ -406,11 +416,11 @@ function signal(el, s, r) {
     </section>
     <section class="two">
       <div class="stack"><h2>What it looks like</h2>
-        ${c.probabilities ? `<dl class="bars"${r.model.sure_from ? ` style="--line-at:${100 * r.model.sure_from}%"` : ""}>${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
+        ${c.probabilities ? `<dl class="bars"${r.model.sure_from && !c.joined ? ` style="--line-at:${100 * r.model.sure_from}%"` : ""}>${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
           <dd class="track" style="margin:0"><span class="fill" style="width:${100 * c.probabilities[k]}%;background:${css("--" + k)}"></span></dd>
           <dd class="num" style="margin:0">${(100 * c.probabilities[k]).toFixed(0)}% <span class="soft">±${(100 * c.spread[k]).toFixed(0)}</span></dd>`).join("")}</dl>
           ${c.sure === false ? `<p><strong>Not sure.</strong> ${leaning(c)}</p>` : ""}
-          <p class="note">${c.sure === false ? "" : `Skia's best reading is ${CLASS_TEXT[c.class]}. `}${r.model.sure_from ? `It names a cause only when a bar reaches the ${(100 * r.model.sure_from).toFixed(0)}% line, because <a href="#/results">its weaker answers are often wrong</a>. ` : ""}The ± is how much its ${r.model.networks} networks disagree.</p>`
+          <p class="note">${judged(c, r)} The ± is how much its ${r.model.networks} networks disagree.</p>`
         : `<p>By fixed rules, this looks like ${CLASS_TEXT[c.class]}.</p><p class="note">No trained model is installed yet, so there are no probabilities to show.</p>`}
         ${s.significant ? "" : `<p class="error">Weak signal: its SNR is below ${r.min_snr}. Treat any reading with care.</p>`}</div>
       <div class="stack"><h2>Checks a human would make</h2><ul class="checks">${c.rules.checks.map((k) => {
@@ -423,7 +433,7 @@ function signal(el, s, r) {
         <tr><th>Depth</th>${range(fit.depth_ppm, 0, "ppm")}</tr><tr><th>Planet width / star width</th>${range(fit.rp_over_rs, 4, "")}</tr>`
       : `<tr><th>Period</th><td class="num">${fixed(e.period_d, 4)} days</td><td></td></tr><tr><th>Length of each dip</th><td class="num">${fixed(e.dur_d * 24, 1)} hours</td><td></td></tr>
         <tr><th>Depth</th><td class="num">${fixed(e.depth * 1e6, 0)} ppm</td><td></td></tr>`}
-      <tr><th>Detection strength (SDE)</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">false-alarm chance ${e.fap == null ? "unknown" : e.fap <= 1e-4 ? "under 0.01%" : fmt(100 * e.fap, 2) + "%"}, if noise is random</td></tr>
+      ${r.star.sectors ? `<tr><th>Detection strength</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">needs ${r.min_sde}</td></tr>` : `<tr><th>Detection strength (SDE)</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">false-alarm chance ${e.fap == null ? "unknown" : e.fap <= 1e-4 ? "under 0.01%" : fmt(100 * e.fap, 2) + "%"}, if noise is random</td></tr>`}
       <tr><th>Signal to noise</th><td class="num">${fixed(e.snr, 1)}</td><td class="num soft">${e.n_transits} dips seen</td></tr></tbody></table></div>
       ${fit && !fit.converged ? `<p class="error">The fit had not fully settled, so its ranges may be too narrow.</p>` : ""}
       ${s.fit_error ? `<p class="soft">No model fit: ${esc(s.fit_error)}.</p>` : ""}
@@ -484,7 +494,7 @@ function whySection(s) {
   const test = small
     ? `The curves decide little here. With every curve flattened, and only the measured numbers left, Skia still gives ${name} ${share(w.all_flat)}, against ${share(w.probability)} with them.`
     : `Skia gives ${name} ${share(w.probability)}. Flatten only the stretches marked with a solid line on top, and that becomes ${share(w.without_key)}. Flatten everything except them, and it becomes ${share(w.only_key)}.`;
-  return `<section class="stack"><h2>${s.classification.sure === false ? "Why Skia leans this way" : "Why Skia decided this"}</h2>${lead}
+  return `<section class="stack"><h2>${s.classification.sure === false ? "Why Skia leans this way" : "Why Skia decided this"}</h2>${s.classification.explained_sector ? `<p class="note">The answer averages ${s.classification.sectors_judged} sectors. These are the reasons in sector ${s.classification.explained_sector}, the one most sure of it.</p>` : ""}${lead}
     <div class="${kinds.length ? "two" : ""}">
       ${kinds.length ? `<div class="stack"><h3>What counted, for and against</h3><ul class="pushes">${kinds.map(([k, v]) => `<li><span>${EVIDENCE[k]}</span>
         <span class="lane"><span class="${v < 0 ? "against" : "for"}" style="width:${50 * Math.abs(v) / most}%"></span></span><span class="num">${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(1)}</span></li>`).join("")}</ul>
@@ -576,9 +586,8 @@ function trust(c, pct) {
 async function results() {
   const mine = ticket;
   main.innerHTML = `<div class="page"><p class="soft" role="status">Loading results</p></div>`;
-  let metrics, measurements, rows;
-  let sure;
-  try { [{ metrics, measurements, confidence: sure }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
+  let metrics, measurements, together, sure, rows;
+  try { [{ metrics, measurements, sector_measurements: together, confidence: sure }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
   catch (err) { if (mine === ticket) showError(err); return; }
   if (mine !== ticket) return;
   const pct = (v) => v == null ? "–" : (100 * v).toFixed(0) + "%", two = (v) => v == null ? "–" : v.toFixed(2);
@@ -601,6 +610,12 @@ async function results() {
     html += `<section class="two">${inj ? `<div class="stack"><h2>Hidden planets found</h2><div class="scroll"><table><thead><tr><th>Planet width (Earths)</th><th class="num">Found</th><th class="num">Tried</th></tr></thead><tbody>${Object.entries(inj.by_radius).sort((a, b) => a[0] - b[0]).map(([k, v]) => `<tr><th>${k}</th><td class="num">${pct(v.recovered)}</td><td class="num">${v.count}</td></tr>`).join("")}</tbody></table></div><p class="note">Made-up planets added to real quiet stars, one sector each. Turned upside down, ${pct(inj.false_alarm_rate_inverted)} of the same stars gave a false alarm.</p></div>` : ""}
       ${p?.period_d ? `<div class="stack"><h2>Accuracy of measurements</h2><div class="scroll"><table><thead><tr><th>Quantity</th><th class="num">Typical error</th><th class="num">Catalogue value in 68% range</th></tr></thead><tbody>${[["period_d", "Period"], ["duration_h", "Length of dip"], ["depth_ppm", "Depth"]].map(([k, n]) => `<tr><th>${n}</th><td class="num">${fmt(p[k].median_error_pct, 2)}%</td><td class="num">${pct(p[k].inside_68_interval)}</td></tr>`).join("")}</tbody></table></div><p class="note">${p.fitted} known planets. Honest ranges should contain the catalogue value about 68% of the time.</p></div>` : ""}</section>`;
   }
+  if (together) {
+    const line = (name, v) => `<tr><th>${name}</th>${["one", "each", "all"].map((k) => `<td class="num">${pct(v[k].share)}</td>`).join("")}<td class="num">${v.one.count}</td></tr>`;
+    html += `<section class="stack"><h2>Several sectors together</h2><p>The same planets hidden in every sector of ${together.stars} quiet stars, half of them with ${together.median_sectors} sectors or more.</p>
+      <div class="scroll"><table><thead><tr><th>Planet width (Earths)</th><th class="num">Found in one sector</th><th class="num">Found in any sector, each searched alone</th><th class="num">Found with sectors combined</th><th class="num">Tried</th></tr></thead><tbody>
+      ${Object.entries(together.by_radius).sort((a, b) => a[0] - b[0]).map(([k, v]) => line(k, v)).join("")}${line("False alarms, on stars turned upside down", together.false_alarms_inverted)}</tbody></table></div></section>`;
+  }
   if (rows.length) html += `<section class="stack"><h2>Every unseen star</h2><div class="row"><label class="field"><span>Show</span><select id="which"><option value="holdout">Unseen sectors</option><option value="test">Test stars</option></select></label>
       <label class="field"><span>Sort by</span><select id="sort">${CLASSES.map((c) => `<option value="p_${c}">${c} score</option>`).join("")}</select></label></div>
       <div class="scroll"><table><thead><tr><th>Star</th><th>Signal</th><th>Catalogue says</th>${sure?.threshold ? "<th>Skia says</th>" : ""}${CLASSES.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody id="rows"></tbody></table></div></section>`;
@@ -622,7 +637,7 @@ function route() {
     const here = a.getAttribute("href").replace(/^#\/?/, "") === (path[0] === "star" ? "" : path[0]);
     here ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   });
-  if (path[0] === "star" && /^\d+$/.test(path[1]) && /^\d+$/.test(path[2])) star(path[1], path[2]);
+  if (path[0] === "star" && /^\d+$/.test(path[1]) && /^(\d+|all)$/.test(path[2])) star(path[1], path[2]);
   else if (path[0] === "sandbox") sandbox();
   else if (path[0] === "results") results();
   else home();

@@ -14,7 +14,8 @@ reads `models/skia.pt`. Without that file it falls back to fixed rules and shows
 
 1. **Fetch** one star's 2-minute light curve from MAST's public storage (about a second).
 2. **Clean and detrend** with a biweight filter that never clips dips.
-3. **Search** with Transit Least Squares. Sharpen the period, fix half and double periods, repeat.
+3. **Search** one sector with Transit Least Squares, or several together with our own noise-weighted
+   search, which finds smaller planets. Sharpen the period, fix half and double periods, repeat.
 4. **Describe** each signal as six views (whole orbit, dip, half an orbit later, odd dips, even
    dips, centroid) and 19 numbers.
 5. **Classify** with an ensemble of small networks, with calibrated probabilities. Below 84%
@@ -79,6 +80,27 @@ and 55 were held out completely. Brackets are 95% ranges from resampling stars.
 - **Without the centroid or the secondary-eclipse view** the test score falls by 0.02 to 0.03, which
   is within the uncertainty.
 
+### Several sectors together
+
+A small planet shows too few dips in one 27-day sector. The app can search up to eight sectors of a
+star as one. To measure the gain, the same planets were hidden in every sector of 106 quiet training
+stars that have at least three sectors (median five):
+
+| Planet radius | Found in one sector | Found in any sector, each searched alone | Found with sectors combined |
+|---|---|---|---|
+| 1 Earth | 2% | 7% | 13% |
+| 1.5 Earths | 21% | 28% | 43% |
+| **2 Earths** | **49%** (38 to 59) | 62% | **74%** (64 to 82) |
+| 2.5 Earths | 58% | 72% | 78% |
+| 3 Earths | 67% | 73% | 76% |
+| 4 Earths | 77% | 83% | 83% |
+| False alarms, stars turned upside down | 6.6% | 29% | 5.7% |
+
+Brackets are 95% ranges, with 83 to 91 planets per row. The one-sector figure at 2 Earth radii is
+higher than the 34% above because stars with many sectors are a different sample: compare within
+this table only. The thresholds were chosen on 60 other stars. From 3 Earth radii up, one sector
+already does most of the work. `scripts/measure_sectors.py` repeats the measurement.
+
 ## Did more training data help? No
 
 We added 4,221 real examples and 739 made-up planets to the 1,709 training signals, then trained
@@ -123,6 +145,9 @@ columns had no part in choosing it. Brackets are 95% ranges from resampling star
   show no such signal at all.
 - **Unexplained false positives** called transits with confidence: 3%, down from 12%.
 - **Even some easy planets get "not sure".** WASP-121 b in sector 7 scores 68% transit, 27% eclipse.
+- **Several sectors together:** an average over clear sectors is held to the same line, though the
+  line was not measured on averages. A dip too faint for that always gets "not sure", because the
+  model's answers on joined sectors have not been checked on unseen stars.
 - The line was measured on single sectors, with this model. `models/confidence.json` holds it, and
   the app ignores that file if it belongs to another model.
 
@@ -177,7 +202,13 @@ repeats the check in the table on the full dataset.
 
 ## Known limits
 
-- One 27-day sector at a time, so periods from 0.4 to 13 days.
+- Periods from 0.4 to 13 days, also when sectors are combined.
+- The model was trained on single sectors. For combined sectors it judges each one that shows the dip
+  clearly and averages. Fainter dips are judged from the joined data, which it was not trained for,
+  so read those probabilities with care. For an average, the reasons shown are those of the sector
+  most sure of the answer. A check on 120 training stars found no large loss (31 of 35 blends still
+  called blends), but no unseen stars were used for this.
+- Combining needs a steady rhythm: a planet whose transits come early or late by hours is smeared out.
 - The eclipsing binary catalogue contains some blends. The build prints how many of its dips sit
   over a pixel from the target, and leaves the labels alone.
 - "Other" examples are the strongest noise peaks of stars in neither catalogue. A few could be real.
@@ -198,6 +229,7 @@ src/skia/catalogs.py     label catalogues and the four-class rules
 src/skia/download.py     light curves and pixels from MAST
 src/skia/preprocess.py   clean, detrend, fold
 src/skia/search.py       TLS or BLS search, significance, period aliases
+src/skia/multisector.py  search several sectors of one star together
 src/skia/centroid.py     which star dimmed: centroids and difference image
 src/skia/views.py        one signal -> network inputs (shared by training and the app)
 src/skia/vetting.py      rule-based checks

@@ -1,0 +1,270 @@
+{
+ "min_power": 7.5,
+ "max_rise": 0.5,
+ "stars": 106,
+ "median_sectors": 5.0,
+ "false_alarms_inverted": {
+  "one": {
+   "share": 0.066,
+   "count": 106,
+   "low": 0.0324,
+   "high": 0.1301
+  },
+  "each": {
+   "share": 0.2925,
+   "count": 106,
+   "low": 0.2143,
+   "high": 0.3851
+  },
+  "all": {
+   "share": 0.0566,
+   "count": 106,
+   "low": 0.0262,
+   "high": 0.118
+  }
+ },
+ "by_radius": {
+  "1": {
+   "one": {
+    "share": 0.022,
+    "count": 91,
+    "low": 0.006,
+    "high": 0.0766
+   },
+   "each": {
+    "share": 0.0659,
+    "count": 91,
+    "low": 0.0306,
+    "high": 0.1365
+   },
+   "all": {
+    "share": 0.1319,
+    "count": 91,
+    "low": 0.0771,
+    "high": 0.2165
+   }
+  },
+  "1.5": {
+   "one": {
+    "share": 0.2093,
+    "count": 86,
+    "low": 0.1367,
+    "high": 0.3068
+   },
+   "each": {
+    "share": 0.2791,
+    "count": 86,
+    "low": 0.1953,
+    "high": 0.3817
+   },
+   "all": {
+    "share": 0.4302,
+    "count": 86,
+    "low": 0.3308,
+    "high": 0.5356
+   }
+  },
+  "2": {
+   "one": {
+    "share": 0.4881,
+    "count": 84,
+    "low": 0.3841,
+    "high": 0.5932
+   },
+   "each": {
+    "share": 0.619,
+    "count": 84,
+    "low": 0.5122,
+    "high": 0.7155
+   },
+   "all": {
+    "share": 0.7381,
+    "count": 84,
+    "low": 0.6351,
+    "high": 0.8202
+   }
+  },
+  "2.5": {
+   "one": {
+    "share": 0.5814,
+    "count": 86,
+    "low": 0.4758,
+    "high": 0.68
+   },
+   "each": {
+    "share": 0.7209,
+    "count": 86,
+    "low": 0.6183,
+    "high": 0.8047
+   },
+   "all": {
+    "share": 0.7791,
+    "count": 86,
+    "low": 0.6805,
+    "high": 0.8538
+   }
+  },
+  "3": {
+   "one": {
+    "share": 0.6667,
+    "count": 90,
+    "low": 0.5642,
+    "high": 0.7555
+   },
+   "each": {
+    "share": 0.7333,
+    "count": 90,
+    "low": 0.6338,
+    "high": 0.8138
+   },
+   "all": {
+    "share": 0.7556,
+    "count": 90,
+    "low": 0.6575,
+    "high": 0.8327
+   }
+  },
+  "4": {
+   "one": {
+    "share": 0.7674,
+    "count": 86,
+    "low": 0.6679,
+    "high": 0.8441
+   },
+   "each": {
+    "share": 0.8256,
+    "count": 86,
+    "low": 0.732,
+    "high": 0.8914
+   },
+   "all": {
+    "share": 0.8256,
+    "count": 86,
+    "low": 0.732,
+    "high": 0.8914
+   }
+  },
+  "6": {
+   "one": {
+    "share": 0.8046,
+    "count": 87,
+    "low": 0.7092,
+    "high": 0.8743
+   },
+   "each": {
+    "share": 0.8391,
+    "count": 87,
+    "low": 0.7478,
+    "high": 0.9017
+   },
+   "all": {
+    "share": 0.8621,
+    "count": 87,
+    "low": 0.7742,
+    "high": 0.9193
+   }
+  },
+  "8": {
+   "one": {
+    "share": 0.8182,
+    "count": 88,
+    "low": 0.7249,
+    "high": 0.8849
+   },
+   "each": {
+    "share": 0.8409,
+    "count": 88,
+    "low": 0.7505,
+    "high": 0.9028
+   },
+   "all": {
+    "share": 0.8409,
+    "count": 88,
+    "low": 0.7505,
+    "high": 0.9028
+   }
+  },
+  "11": {
+   "one": {
+    "share": 0.8916,
+    "count": 83,
+    "low": 0.8066,
+    "high": 0.9419
+   },
+   "each": {
+    "share": 0.9277,
+    "count": 83,
+    "low": 0.8511,
+    "high": 0.9665
+   },
+   "all": {
+    "share": 0.9398,
+    "count": 83,
+    "low": 0.8666,
+    "high": 0.974
+   }
+  }
+ },
+ "from_1.5_to_2.5_by_sectors": {
+  "3-4": {
+   "one": {
+    "share": 0.5133,
+    "count": 113,
+    "low": 0.4222,
+    "high": 0.6035
+   },
+   "each": {
+    "share": 0.6018,
+    "count": 113,
+    "low": 0.5096,
+    "high": 0.6873
+   },
+   "all": {
+    "share": 0.646,
+    "count": 113,
+    "low": 0.5544,
+    "high": 0.7281
+   }
+  },
+  "5-7": {
+   "one": {
+    "share": 0.3294,
+    "count": 85,
+    "low": 0.2388,
+    "high": 0.4348
+   },
+   "each": {
+    "share": 0.4118,
+    "count": 85,
+    "low": 0.3132,
+    "high": 0.518
+   },
+   "all": {
+    "share": 0.5647,
+    "count": 85,
+    "low": 0.4588,
+    "high": 0.665
+   }
+  },
+  "8": {
+   "one": {
+    "share": 0.3966,
+    "count": 58,
+    "low": 0.2809,
+    "high": 0.5251
+   },
+   "each": {
+    "share": 0.6034,
+    "count": 58,
+    "low": 0.4749,
+    "high": 0.7191
+   },
+   "all": {
+    "share": 0.7759,
+    "count": 58,
+    "low": 0.6534,
+    "high": 0.8641
+   }
+  }
+ }
+}
