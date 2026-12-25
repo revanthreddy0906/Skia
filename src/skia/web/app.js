@@ -316,9 +316,23 @@ function verdict(r) {
   if (!good.length) return "No repeating dips stand out from the noise";
   const n = good.length === 1 ? "One repeating dip" : `${good.length} repeating dips`;
   const c = good[0].classification, p = c.probabilities?.[c.class];
+  if (c.sure === false) return good.length === 1 ? `${n}, but Skia is not sure what causes it` : `${n}; Skia is not sure what causes the strongest`;
   const how = c.method === "rules" ? "consistent with" : p > 0.8 ? "very likely" : p > 0.5 ? "probably" : "possibly";
   const what = { transit: "a transit", eclipse: "an eclipsing binary", blend: "a neighbouring star", other: "not a planet or eclipse" }[c.class];
   return good.length === 1 ? `${n}, ${how} ${what}` : `${n}; the strongest is ${how} ${what}`;
+}
+
+/** For a signal Skia will not name: where it leans, and how strongly. */
+function leaning(c) {
+  const [a, b] = CLASSES.slice().sort((x, y) => c.probabilities[y] - c.probabilities[x]), share = (k) => (100 * c.probabilities[k]).toFixed(0) + "%";
+  return `It leans towards ${CLASS_TEXT[a].split(":")[0]} (${share(a)}), then ${CLASS_TEXT[b].split(":")[0]} (${share(b)}).`;
+}
+
+/** How the probabilities came about, and when they are enough to name a cause. */
+function judged(c, r) {
+  const best = c.sure === false ? "" : `Skia's best reading is ${CLASS_TEXT[c.class]}. `;
+  if (c.joined) return `${best}The dip is too faint to judge in single sectors, which is what the networks learned from. ${c.sure === false ? "Skia names no cause for such dips, because its answers on joined sectors have not been checked on unseen stars." : "Read these numbers with care."}`;
+  return `${best}${c.sectors_judged ? `This is the average over the ${c.sectors_judged} sectors that show the dip clearly. ` : ""}${r.model.sure_from ? `Skia names a cause only when a bar reaches the ${(100 * r.model.sure_from).toFixed(0)}% line, because <a href="#/results">its weaker answers are often wrong</a>.` : ""}`;
 }
 
 function result(r, title, addPixels, extra = "") {
@@ -327,7 +341,7 @@ function result(r, title, addPixels, extra = "") {
   const facts = [s.tmag && `magnitude ${fixed(s.tmag, 1)}`, s.teff && `${fmt(s.teff, 4)} K`, s.radius && `${fmt(s.radius, 3)} times the Sun's radius`].filter(Boolean);
   const usable = r.signals.filter((x) => x.classification);
   main.innerHTML = `<div class="result">
-    <header class="verdict"><p class="soft">${esc(title)}${facts.length ? `. Star: ${facts.join(", ")}.` : ""}</p><h1>${verdict(r)}</h1>${extra}
+    <header class="verdict"><p class="soft">${esc(title)}${facts.length ? `. Star: ${facts.join(", ")}.` : ""}</p><h1>${verdict(r)}</h1>${usable[0]?.classification.sure === false ? `<p>${leaning(usable[0].classification)}</p>` : ""}${extra}
       ${usable.length > 1 ? `<div class="tabs" role="tablist" aria-label="Signals">${usable.map((x, i) => `<button role="tab" aria-selected="${!i}" data-i="${i}">Every ${fmt(x.ephemeris.period_d, 4)} days</button>`).join("")}</div>` : ""}
       ${r.signals.length > usable.length ? `<p class="soft">${r.signals.length - usable.length} further signal could not be judged from ${s.sectors ? "these sectors" : "one sector"}.</p>` : ""}
     </header>
@@ -402,10 +416,11 @@ function signal(el, s, r) {
     </section>
     <section class="two">
       <div class="stack"><h2>What it looks like</h2>
-        ${c.probabilities ? `<dl class="bars">${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
+        ${c.probabilities ? `<dl class="bars"${r.model.sure_from && !c.joined ? ` style="--line-at:${100 * r.model.sure_from}%"` : ""}>${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
           <dd class="track" style="margin:0"><span class="fill" style="width:${100 * c.probabilities[k]}%;background:${css("--" + k)}"></span></dd>
           <dd class="num" style="margin:0">${(100 * c.probabilities[k]).toFixed(0)}% <span class="soft">±${(100 * c.spread[k]).toFixed(0)}</span></dd>`).join("")}</dl>
-          <p class="note">Skia's best reading is ${CLASS_TEXT[c.class]}. The ± is how much its ${r.model.networks} networks disagree.${c.sectors_judged ? ` This is the average over the ${c.sectors_judged} sectors that show the dip clearly.` : r.star.sectors ? " The dip is too faint to judge in single sectors, which is what the networks learned from, so read these numbers with care." : ""}</p>`
+          ${c.sure === false ? `<p><strong>Not sure.</strong> ${leaning(c)}</p>` : ""}
+          <p class="note">${judged(c, r)} The ± is how much its ${r.model.networks} networks disagree.</p>`
         : `<p>By fixed rules, this looks like ${CLASS_TEXT[c.class]}.</p><p class="note">No trained model is installed yet, so there are no probabilities to show.</p>`}
         ${s.significant ? "" : `<p class="error">Weak signal: its SNR is below ${r.min_snr}. Treat any reading with care.</p>`}</div>
       <div class="stack"><h2>Checks a human would make</h2><ul class="checks">${c.rules.checks.map((k) => {
@@ -479,7 +494,7 @@ function whySection(s) {
   const test = small
     ? `The curves decide little here. With every curve flattened, and only the measured numbers left, Skia still gives ${name} ${share(w.all_flat)}, against ${share(w.probability)} with them.`
     : `Skia gives ${name} ${share(w.probability)}. Flatten only the stretches marked with a solid line on top, and that becomes ${share(w.without_key)}. Flatten everything except them, and it becomes ${share(w.only_key)}.`;
-  return `<section class="stack"><h2>Why Skia decided this</h2>${s.classification.explained_sector ? `<p class="note">The answer averages ${s.classification.sectors_judged} sectors. These are the reasons in sector ${s.classification.explained_sector}, the one most sure of it.</p>` : ""}${lead}
+  return `<section class="stack"><h2>${s.classification.sure === false ? "Why Skia leans this way" : "Why Skia decided this"}</h2>${s.classification.explained_sector ? `<p class="note">The answer averages ${s.classification.sectors_judged} sectors. These are the reasons in sector ${s.classification.explained_sector}, the one most sure of it.</p>` : ""}${lead}
     <div class="${kinds.length ? "two" : ""}">
       ${kinds.length ? `<div class="stack"><h3>What counted, for and against</h3><ul class="pushes">${kinds.map(([k, v]) => `<li><span>${EVIDENCE[k]}</span>
         <span class="lane"><span class="${v < 0 ? "against" : "for"}" style="width:${50 * Math.abs(v) / most}%"></span></span><span class="num">${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(1)}</span></li>`).join("")}</ul>
@@ -546,11 +561,33 @@ function sandbox() {
 
 const MODEL_NAMES = { rules: "Fixed rules", trees: "Boosted trees", cnn: "CNN", cnn_pretrained: "CNN, pretrained on Kepler", cnn_no_centroid: "CNN without position data", cnn_no_secondary: "CNN without the half-orbit view", transformer: "Transformer" };
 
+/** The class Skia names for a row of scores, or "not sure" below the threshold. */
+function says(x, threshold) {
+  const top = CLASSES.reduce((a, b) => x["p_" + b] > x["p_" + a] ? b : a);
+  return x["p_" + top] >= threshold ? top : `<span class="soft">not sure</span>`;
+}
+
+/** What it is worth to say "not sure", and how stated confidence compares with being right. */
+function trust(c, pct) {
+  const parts = [["test", "Test stars"], ["holdout", "Unseen sectors"]].filter(([k]) => c[k]);
+  const right = (p) => p.right == null ? "–" : `${pct(p.right)} <span class="soft">(${pct(p.right_95[0])} to ${pct(p.right_95[1])})</span>`;
+  const steps = [...new Set(parts.flatMap(([k]) => c[k].bins.map((b) => b.from)))].sort((a, b) => a - b);
+  return `<p>Skia names a cause only at ${pct(c.threshold)} confidence or more, and otherwise says it is not sure. That line was set on ${c.chosen_on} separate validation signals, where the answers above it are right at least ${pct(c.target)} of the time.</p>
+    <div class="two"><div class="stack"><h3>What saying "not sure" is worth</h3><div class="scroll"><table><thead><tr><th></th>${parts.map(([, n]) => `<th class="num">${n}</th>`).join("")}</tr></thead><tbody>
+      <tr><th>Says "not sure"</th>${parts.map(([k]) => `<td class="num">${pct(1 - c[k].share_given)}</td>`).join("")}</tr>
+      <tr><th>Right when it names a cause</th>${parts.map(([k]) => `<td class="num">${right(c[k].given)}</td>`).join("")}</tr>
+      <tr><th>Best guess right when not sure</th>${parts.map(([k]) => `<td class="num">${right(c[k].held_back)}</td>`).join("")}</tr></tbody></table></div>
+      <p class="note">For a star of your own, the unseen sectors are the closer guide.</p></div>
+    <div class="stack"><h3>How often each confidence is right</h3><div class="scroll"><table><thead><tr><th>Confidence</th>${parts.map(([, n]) => `<th class="num">${n}</th>`).join("")}</tr></thead><tbody>${steps.map((from) => {
+      const at = parts.map(([k]) => c[k].bins.find((b) => b.from === from)), to = at.find(Boolean).to;
+      return `<tr><th>${from ? `${pct(from)} to ${pct(to)}` : `Under ${pct(to)}`}</th>${at.map((b) => `<td class="num">${b ? `${pct(b.right)} <span class="soft">of ${b.count}</span>` : "–"}</td>`).join("")}</tr>`; }).join("")}</tbody></table></div></div></div>`;
+}
+
 async function results() {
   const mine = ticket;
   main.innerHTML = `<div class="page"><p class="soft" role="status">Loading results</p></div>`;
-  let metrics, measurements, together, rows;
-  try { [{ metrics, measurements, sector_measurements: together }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
+  let metrics, measurements, together, sure, rows;
+  try { [{ metrics, measurements, sector_measurements: together, confidence: sure }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
   catch (err) { if (mine === ticket) showError(err); return; }
   if (mine !== ticket) return;
   const pct = (v) => v == null ? "–" : (100 * v).toFixed(0) + "%", two = (v) => v == null ? "–" : v.toFixed(2);
@@ -565,8 +602,8 @@ async function results() {
       <p class="note">Ranges in brackets are 95% intervals. The model used here was chosen on separate validation stars, not on these scores.</p></section>
     <section class="two"><div class="stack"><h2>Class by class</h2><div class="scroll"><table><thead><tr><th>Class</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">Stars</th></tr></thead><tbody>${CLASSES.map((c) => `<tr><th>${c}</th><td class="num">${pct(t.per_class[c].precision)}</td><td class="num">${pct(t.per_class[c].recall)}</td><td class="num">${t.per_class[c].count}</td></tr>`).join("")}</tbody></table></div></div>
       <div class="stack"><h2>What gets mixed up</h2><div class="scroll"><table class="confusion"><thead><tr><th>True, down</th>${CLASSES.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${t.confusion.map((row, i) => { const n = Math.max(row.reduce((a, b) => a + b), 1); return `<tr><th>${CLASSES[i]}</th>${row.map((v) => `<td class="num" style="background:rgb(37 125 224 / ${(0.55 * v / n).toFixed(2)})">${v}</td>`).join("")}</tr>`; }).join("")}</tbody></table></div></div></section>
-    <section class="stack"><h2>Can its confidence be trusted?</h2><p>On average, stated confidence is off by ${pct(t.ece)} from how often it is right (${pct(metrics.ece_before_calibration)} before calibration).</p>
-      ${metrics.unexplained_false_positives ? `<p>A harder test: ${metrics.unexplained_false_positives.false_positives} false positives whose cause nobody recorded. Skia wrongly calls ${pct(metrics.unexplained_false_positives.called_transit[metrics.published])} of them transits.</p>` : ""}</section>`;
+    <section class="stack"><h2>Can its confidence be trusted?</h2><p>On average, stated confidence is off by ${pct(t.ece)} from how often it is right (${pct(metrics.ece_before_calibration)} before calibration).</p>${sure?.threshold ? trust(sure, pct) : ""}
+      ${metrics.unexplained_false_positives ? `<p>A harder test: ${metrics.unexplained_false_positives.false_positives} false positives whose cause nobody recorded. Skia wrongly calls ${pct(metrics.unexplained_false_positives.called_transit[metrics.published])} of them transits${sure?.threshold && sure.unexplained_false_positives ? `, and is sure of it for ${pct(sure.unexplained_false_positives.called_transit_and_sure / sure.unexplained_false_positives.count)}` : ""}.</p>` : ""}</section>`;
   }
   if (measurements) {
     const p = measurements.parameters, inj = measurements.injection;
@@ -581,11 +618,11 @@ async function results() {
   }
   if (rows.length) html += `<section class="stack"><h2>Every unseen star</h2><div class="row"><label class="field"><span>Show</span><select id="which"><option value="holdout">Unseen sectors</option><option value="test">Test stars</option></select></label>
       <label class="field"><span>Sort by</span><select id="sort">${CLASSES.map((c) => `<option value="p_${c}">${c} score</option>`).join("")}</select></label></div>
-      <div class="scroll"><table><thead><tr><th>Star</th><th>Signal</th><th>Catalogue says</th>${CLASSES.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody id="rows"></tbody></table></div></section>`;
+      <div class="scroll"><table><thead><tr><th>Star</th><th>Signal</th><th>Catalogue says</th>${sure?.threshold ? "<th>Skia says</th>" : ""}${CLASSES.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody id="rows"></tbody></table></div></section>`;
   main.innerHTML = `<div class="page">${html}</div>`;
   if (rows.length) {
     const which = main.querySelector("#which"), sort = main.querySelector("#sort");
-    const draw = () => { main.querySelector("#rows").innerHTML = rows.filter((x) => x.split === which.value).sort((a, b) => b[sort.value] - a[sort.value]).slice(0, 200).map((x) => `<tr><th><a href="#/star/${x.tic}/${x.sector}">TIC ${x.tic}</a></th><td>${esc(x.signal)}</td><td>${x.label === "fp_unspecified" ? "false positive, cause unknown" : esc(x.label)}</td>${CLASSES.map((c) => `<td class="num">${pct(x["p_" + c])}</td>`).join("")}</tr>`).join(""); };
+    const draw = () => { main.querySelector("#rows").innerHTML = rows.filter((x) => x.split === which.value).sort((a, b) => b[sort.value] - a[sort.value]).slice(0, 200).map((x) => `<tr><th><a href="#/star/${x.tic}/${x.sector}">TIC ${x.tic}</a></th><td>${esc(x.signal)}</td><td>${x.label === "fp_unspecified" ? "false positive, cause unknown" : esc(x.label)}</td>${sure?.threshold ? `<td>${says(x, sure.threshold)}</td>` : ""}${CLASSES.map((c) => `<td class="num">${pct(x["p_" + c])}</td>`).join("")}</tr>`).join(""); };
     which.addEventListener("change", draw); sort.addEventListener("change", draw); draw();
   }
 }

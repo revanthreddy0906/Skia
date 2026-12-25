@@ -14,6 +14,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from skia import confidence
 from skia.baseline import importance, train_trees, tree_probs
 from skia.config import CLASSES, MODEL_DIR
 from skia.dataset import load_examples, split_mask
@@ -145,6 +146,7 @@ def main(args):
     out["split"] = np.select([split_mask(table, splits, n, labelled=False) for n in masks], list(masks), "")
     out = out[:first]
     out.to_csv(MODEL_DIR / "predictions.csv", index=False)
+    sure = confidence.save(out, MODEL_DIR / MODEL_FILE)  # when the app may say "not sure"
 
     rows = []
     for name, r in results.items():
@@ -158,7 +160,7 @@ def main(args):
         for part, g in parts.items():
             low, high = g["gain_95"]
             print(f"{name:28s} {part:8s} macro-F1 {g['macro_f1_gain']:+.3f} ({low:+.3f} to {high:+.3f})")
-    print(f"\nPublished to the app: {best}")
+    print(f"\nPublished to the app: {best}. It names a class from confidence {sure['threshold']}.")
     if max(v for n, v in val.items() if n.startswith("trees")) > val[best]:
         print("Note: the trees scored higher on validation than every network. Say so in the report.")
 

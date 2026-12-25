@@ -89,7 +89,8 @@ input[type=text], select { background: var(--panel); border: 1.5px solid var(--i
 .stack { display: grid; gap: 1rem; align-content: start; }
 .bars { display: grid; grid-template-columns: auto 1fr auto; gap: .55rem .9rem; align-items: center; margin: 0; }
 .bars dt { display: contents; }
-.track { height: 16px; }
+.track { height: 16px; position: relative; }
+.bars[style] .track::after { content: ""; position: absolute; left: var(--line-at); top: -4px; bottom: -4px; border-left: 1.5px dashed var(--soft); }
 .fill { display: block; height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; }
 .pushes { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
 .pushes li { display: grid; grid-template-columns: minmax(0, 15.5rem) minmax(5rem, 1fr) 2.8rem; gap: .9rem; align-items: center; }
