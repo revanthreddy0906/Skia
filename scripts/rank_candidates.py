@@ -107,7 +107,11 @@ def check_ranking(table: pd.DataFrame) -> dict:
     from skia.evaluate import bootstrap_table
 
     table = table.assign(planet=table["disp"].isin(["CP", "KP"]))
-    val, test = table[table["split"] == "val"], table[table["split"].isin(["test", "holdout"])]
+    # Faint dips are judged on joined sectors, which the model never trained on. They are few
+    # here, so they are listed apart and do not count in the scores below.
+    val = table[table["split"] == "val"]
+    test = table[table["split"].isin(["test", "holdout"])]
+    faint, test = test[test["faint"]], test[~test["faint"]]
     on_val = {k: round(float(average_precision_score(val["planet"], val[k])), 4) for k in SCORES}
     best = max(SCORES, key=on_val.get)
 
@@ -123,20 +127,17 @@ def check_ranking(table: pd.DataFrame) -> dict:
         bands[f"{low:g} to {min(high, 1):g}"] = wilson(g["planet"])
     unexplained = table[(table["split"] == "train") & (table["label"] == "fp_unspecified")]
     top = test[test[best] >= TOP]
-    # How the score was reached: averaged over sectors, from one sector, or from joined data.
-    kind = np.select([test["found"] == "", test["n_sectors"] == 1, test["sectors_clear"] >= 2],
-                     ["missed", "one_sector", "clear"], "faint")
-    by_evidence = {k: {"signals": int((kind == k).sum()), "in_top": wilson(test["planet"][(kind == k) & (test[best] >= TOP)])}
-                   for k in ("clear", "one_sector", "faint")}
     return {
         "score": best, "average_precision_on_validation": on_val,
         "signals": len(test), "planets": int(test["planet"].sum()),
         "roc_auc": [round(auc(test), 4), *bootstrap_table(test, auc)],
         "average_precision": [round(ap(test), 4), *bootstrap_table(test, ap)],
         "planet_share_by_score": bands,
-        "top": {"at_least": TOP, "planet_share": wilson(top["planet"]), "by_evidence": by_evidence,
+        "top": {"at_least": TOP, "planet_share": wilson(top["planet"]),
                 "planets_kept": wilson(test.loc[test["planet"], best] >= TOP)},
-        "extra_false_positives_in_top": wilson(unexplained[best] >= TOP),
+        "faint": {"signals": len(faint), "planets": int(faint["planet"].sum()),
+                  "in_top": wilson(faint.loc[faint[best] >= TOP, "planet"])},
+        "extra_false_positives_in_top": wilson((unexplained[best] >= TOP) & ~unexplained["faint"]),
         "planets_found_by_search": wilson(test.loc[test["planet"], "found"] != ""),
     }
 
@@ -168,6 +169,8 @@ def run_rank(args):
     trained = set(json.loads((MODEL_DIR / "splits.json").read_text())["train"])
     table["star_in_training"] = table["tic"].isin(trained)
 
+    table["in_top"] = (table["score"] >= TOP) & ~table["faint"]
+
     # Two groups the ranking never used. They show whether it holds up on candidates.
     published = table[(table["published"] != "") & ~table["star_in_training"]]
     noted = table[(table["note"] != "") & (table["published"] == "")]
@@ -175,18 +178,18 @@ def run_rank(args):
     check["candidates"] = {
         "undecided": len(listed), "with_2_minute_data": len(table),
         "already_published": int((table["published"] != "").sum()),
-        "published_in_top": wilson(published["score"] >= TOP),
-        "noted_as_binary_or_neighbour": len(noted), "noted_in_top": wilson(noted["score"] >= TOP),
-        "rest": len(rest), "rest_in_top": wilson(rest["score"] >= TOP),
+        "published_in_top": wilson(published["in_top"]),
+        "noted_as_binary_or_neighbour": len(noted), "noted_in_top": wilson(noted["in_top"]),
+        "rest": len(rest), "rest_in_top": wilson(rest["in_top"]),
     }
 
     # The list itself: still open, dip found by us, nobody has noted a binary or a neighbour.
     ranked = rest[(rest["found"] != "") & ~rest["star_in_training"]].sort_values(
-        ["score", "snr"], ascending=False).reset_index(drop=True)
-    ranked.insert(0, "rank", ranked.index + 1)
-    check["candidates"]["ranked"] = len(ranked)
-    check["candidates"]["ranked_top"] = int((ranked["score"] >= TOP).sum())
-    columns = ["rank", "tic", "signal", "score", "class", "spread", "found", "our_period_d", "our_t0_btjd",
+        ["faint", "score", "snr"], ascending=[True, False, False]).reset_index(drop=True)
+    ranked["rank"] = ranked.groupby("faint").cumcount() + 1  # each list has its own places
+    check["candidates"] |= {"ranked": int((~ranked["faint"]).sum()), "ranked_top": int(ranked["in_top"].sum()),
+                            "faint": int(ranked["faint"].sum())}
+    columns = ["rank", "faint", "tic", "signal", "score", "class", "spread", "found", "our_period_d", "our_t0_btjd",
                "our_dur_d", "our_depth", "radius_earth", "snr", "n_dips", "n_sectors", "sectors",
                "sectors_clear",
                "failed_checks", "tmag", "star_radius", "comment"]

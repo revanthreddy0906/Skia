@@ -652,8 +652,10 @@ async function candidates() {
     <header><h1>Unconfirmed candidates</h1>
       <p>TESS has flagged these stars, but nobody has settled yet whether a planet causes the dips. Skia searched each star itself and ranked what it found by how much it looks like a planet. A high place means worth a closer look. None of these is a discovery. Choose one for a one-page summary.</p></header>
     <section class="stack"><h2>The list</h2>
-      <div class="row"><label class="field"><span>Planet width, if it is one</span><select id="size">${SIZES.map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
+      <div class="row"><label class="field"><span>Show</span><select id="which"><option value="clear">Clear dips</option><option value="faint">Faint dips, not sure</option></select></label>
+        <label class="field"><span>Planet width, if it is one</span><select id="size">${SIZES.map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
         <p class="soft" id="count" role="status"></p></div>
+      <p class="note" id="about" hidden>These dips are too faint for single sectors, so Skia judged all sectors joined together. Only ${check.faint.signals} settled signals were this faint, too few to test the scores. Skia is not sure about any of them.</p>
       <div class="scroll"><table><thead><tr><th class="num">Place</th><th>Candidate</th><th class="num">Transit score</th><th class="num">Period (days)</th><th class="num">Width (Earths)</th><th class="num">Dips seen</th><th>Failed checks</th></tr></thead><tbody id="rows"></tbody></table></div>
       <p><button type="button" class="link" id="more">Show ${PER_PAGE} more</button></p></section>
     <section class="stack"><h2>Can the ranking be trusted?</h2>
@@ -662,16 +664,18 @@ async function candidates() {
         ${Object.entries(check.planet_share_by_score).map(([k, v]) => { const [a, b] = k.split(" to "); return `<tr><th>${pct(+a)} to ${pct(+b)}</th><td class="track" style="width:45%"><span class="fill" style="width:${(100 * (v.share ?? 0)).toFixed(1)}%;background:${css("--transit")};height:16px"></span></td><td class="num">${pct(v.share)}</td><td class="num">${v.count}</td></tr>`; }).join("")}</tbody></table></div>
       <p>${c.already_published} candidates have been published as planets since, although the list still calls them candidates. Skia, which had not seen them, gives ${pct(c.published_in_top.share)} of them a score of ${pct(line)} or more, against ${pct(c.rest_in_top.share)} of the open ones. They are left out of the list above.</p>
       <p class="note">Expect fewer planets in the open list than among settled signals: the easy cases get settled first. Candidates that follow-up notes call a binary or a neighbouring star are left out too (${c.noted_as_binary_or_neighbour}).</p></section></div>`;
-  const size = main.querySelector("#size"), more = main.querySelector("#more");
+  const size = main.querySelector("#size"), which = main.querySelector("#which"), more = main.querySelector("#more");
   let shown = PER_PAGE;
   const draw = () => {
     const [, , low, high] = SIZES.find(([k]) => k === size.value);
-    const fit = size.value === "all" ? rows : rows.filter((x) => x.radius_earth != null && x.radius_earth > low && x.radius_earth <= high);
+    const group = rows.filter((x) => x.faint === (which.value === "faint"));
+    main.querySelector("#about").hidden = which.value !== "faint";
+    const fit = size.value === "all" ? group : group.filter((x) => x.radius_earth != null && x.radius_earth > low && x.radius_earth <= high);
     main.querySelector("#count").textContent = `${fit.length} candidates, ${fit.filter((x) => x.score >= line).length} of them scoring ${pct(line)} or more`;
     main.querySelector("#rows").innerHTML = fit.slice(0, shown).map((x) => `<tr><td class="num">${x.rank}</td><th><a href="#/candidates/${encodeURIComponent(x.signal)}">${esc(x.signal)}</a><br><span class="soft num">TIC ${x.tic}</span></th><td class="num">${pct(x.score)}</td><td class="num">${fixed(x.period_d, 4)}</td><td class="num">${fmt(x.radius_earth, 2)}</td><td class="num">${x.n_dips}</td><td>${esc(x.failed_checks || "none")}</td></tr>`).join("");
     more.hidden = shown >= fit.length;
   };
-  size.addEventListener("change", () => { shown = PER_PAGE; draw(); });
+  for (const menu of [size, which]) menu.addEventListener("change", () => { shown = PER_PAGE; draw(); });
   more.addEventListener("click", () => { shown += PER_PAGE; draw(); });
   draw();
 }
@@ -685,14 +689,15 @@ function sizeInWords(earths) {
 }
 
 /** What stops this one from being called a planet, most specific first. */
-function doubts(x, s, check) {
+function doubts(x, s, check, sureFrom) {
   const out = [];
   const failed = s.classification.rules.checks.filter((k) => k.passed === false);
   if (failed.length) out.push(`It fails ${failed.length === 1 ? "a check" : `${failed.length} checks`}: ${failed.map((k) => esc(k.name.toLowerCase())).join("; ")}.`);
   if (x.radius_earth == null) out.push("Without the star's size, a dim star or a brown dwarf cannot be ruled out.");
   else if (x.radius_earth > 9) out.push("Brown dwarfs and the smallest stars are this wide too. Only the body's mass can tell them apart.");
   if (x.found !== "P") out.push(`Skia finds ${x.found === "P/2" ? "half" : "twice"} the period in NASA's list.`);
-  if (x.sectors_clear < 2 && x.n_sectors > 1) out.push(`The dip is too faint to judge in single sectors. Only ${check.top.by_evidence.faint.signals} settled signals this faint were there to test the score on.`);
+  if (x.faint) out.push(`The dip is too faint to judge in single sectors, so Skia is not sure. Only ${check.faint.signals} settled signals this faint were there to test the score on.`);
+  else if (s.classification.sure === false) out.push(`Skia itself is not sure. It names a cause only from ${(100 * sureFrom).toFixed(0)}% up.`);
   if (x.n_dips < 4) out.push(`Only ${x.n_dips} dips were seen.`);
   out.push("TESS pixels are large, so a neighbouring star could still cause the dips. Sharper images would show it.");
   return out;
@@ -710,7 +715,7 @@ async function summary(name) {
     if (!r) return;
     const s = r.signals.filter((y) => y.classification).find((y) => Math.abs(y.ephemeris.period_d / x.period_d - 1) < 0.01);
     if (!s) throw new Error("This run did not find the candidate's dips again. Open the full analysis instead.");
-    drawSummary(x, r, s, check, rows.length);
+    drawSummary(x, r, s, check, rows.filter((row) => row.faint === x.faint).length);
   } catch (err) { if (mine === ticket) showError(err); }
 }
 
@@ -729,8 +734,8 @@ function drawSummary(x, r, s, check, total) {
   ];
   main.innerHTML = `<article class="sheet">
     <p class="row noprint"><a href="#/candidates">All candidates</a><a href="#/star/${x.tic}/${x.n_sectors > 1 ? "all" : x.sectors}">Full analysis</a><button type="button" class="button" id="print">Print or save as PDF</button></p>
-    <header><p class="soft">Unconfirmed candidate, place ${x.rank} of ${total}. TIC ${x.tic}</p><h1>${esc(x.signal)}</h1>
-      <p>Something dims this star every ${fixed(x.period_d, 2)} days. ${sizeInWords(x.radius_earth)}, if it is a planet. Skia gives a transit ${pct(x.score)}.${band?.share != null ? ` Of the settled signals with a score in this range, ${pct(band.share)} were real planets (${band.count} signals).` : ""}</p></header>
+    <header><p class="soft">Unconfirmed candidate, place ${x.rank} of ${total}${x.faint ? " among faint dips" : ""}. TIC ${x.tic}</p><h1>${esc(x.signal)}</h1>
+      <p>Something dims this star every ${fixed(x.period_d, 2)} days. ${sizeInWords(x.radius_earth)}, if it is a planet. ${s.classification.sure === false ? `Skia is not sure what causes the dips. It gives a transit ${pct(x.score)}` : `Skia gives a transit ${pct(x.score)}`}.${s.classification.sure !== false && !x.faint && band?.share != null ? ` Of the settled signals with a score in this range, ${pct(band.share)} were real planets (${band.count} signals), but open candidates tend to be harder cases.` : ""}</p></header>
     <div class="sheet-grid">
       <section class="panel"><h2>Every dip, stacked</h2><div class="chart" id="fold"></div>
         <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Planet model</span>` : ""}</div></section>
@@ -738,7 +743,7 @@ function drawSummary(x, r, s, check, total) {
       <section class="wide panel"><h2>The whole light curve</h2><div class="chart" id="flat"></div><p class="note">Ticks at the bottom mark the dips.${r.star.sectors ? " Long breaks between sectors are cut short." : ""}</p></section>
       <section><h2>Checks</h2>${checkList(s.classification.rules.checks)}</section>
       <section><h2>What counted</h2>${s.why?.evidence ? pushBars(s.why) + `<p class="note">For (right) and against (left) the answer "${s.why.class}".</p>` : `<p class="note">No reasons are available without a trained model.</p>`}</section>
-      <section class="wide"><h2>Why this is not a discovery</h2><ul class="doubts">${doubts(x, s, check).map((d) => `<li>${d}</li>`).join("")}</ul>
+      <section class="wide"><h2>Why this is not a discovery</h2><ul class="doubts">${doubts(x, s, check, r.model?.sure_from).map((d) => `<li>${d}</li>`).join("")}</ul>
         ${x.comment ? `<p class="note">Note on ExoFOP: ${esc(x.comment)}</p>` : ""}</section>
     </div></article>`;
   const m = merge({ x: f.hours, y: dimming(f.flux) }, { x: f.bin_hours, y: dimming(f.local) }, ...(fit ? [{ x: fit.model.hours, y: dimming(fit.model.flux) }] : []));

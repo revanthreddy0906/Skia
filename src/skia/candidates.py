@@ -150,6 +150,8 @@ def attach(table: pd.DataFrame, stars: dict[int, dict]) -> pd.DataFrame:
               "sectors": " ".join(map(str, star["sectors"])), "star_error": star["error"], "tmag": star.get("tmag"), "star_radius": star.get("radius")}
         for k in SCORES:
             r[k] = s[k]["transit"] if s and s[k] else 0.0
+        # Faint: judged on joined sectors only. The app never calls such an answer sure either.
+        r["faint"] = bool(s and len(star["sectors"]) > 1 and s["sectors_clear"] < 2)
         if s:
             r |= {"our_period_d": s["period_d"], "our_t0_btjd": s["t0_btjd"], "our_dur_d": s["dur_d"],
                   "our_depth": s["depth"], "n_dips": int(s["n_transits"]), "snr": 10 ** s["log_snr"],
