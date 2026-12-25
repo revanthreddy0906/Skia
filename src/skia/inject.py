@@ -33,10 +33,20 @@ def add_planet(lc: dict, planet: tuple) -> dict:
     return {**lc, "pdcsap_flux": lc["pdcsap_flux"] * dimming}
 
 
-def inject(lc: dict, radius_earth: float, period_d: float, rng) -> dict | None:
-    """Put one planet into a light curve. None if the star's radius is unknown."""
+def inject(lc: dict, radius_earth: float, period_d: float, rng, details: bool = False):
+    """Put one planet into a light curve. None if the star's radius is unknown.
+
+    With `details`, returns (light curve, mid-transit time, duration in days).
+    """
     planet = draw_planet(lc, radius_earth, period_d, rng)
-    return add_planet(lc, planet) if planet else None
+    if planet is None:
+        return None
+    dimmed = add_planet(lc, planet)
+    if not details:
+        return dimmed
+    t0, _, rp, a, impact, *_ = planet
+    crossing = np.sqrt((1 + rp) ** 2 - impact**2) / a
+    return dimmed, float(t0), float(period_d / np.pi * np.arcsin(min(crossing, 1.0)))
 
 
 def upside_down(lc: dict) -> dict:

@@ -10,6 +10,7 @@
   --line: #c9d0e0;
   --umbra: #44379b;      /* actions and focus */
   --transit: #257de0; --eclipse: #f47230; --blend: #00b894; --other: #8a91a6;
+  --for: #7a68e0; --against: #f3b94d;   /* what pushed the answer, and what pushed back */
   --bad: #b3261e;
   --display: "Familjen", system-ui, sans-serif;
   --body: "Atkinson", system-ui, sans-serif;
@@ -90,6 +91,15 @@ input[type=text], select { background: var(--panel); border: 1.5px solid var(--i
 .bars dt { display: contents; }
 .track { height: 16px; }
 .fill { display: block; height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; }
+.pushes { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
+.pushes li { display: grid; grid-template-columns: minmax(0, 15.5rem) minmax(5rem, 1fr) 2.8rem; gap: .9rem; align-items: center; }
+.pushes .num { text-align: right; }
+.lane { position: relative; height: 16px; background: linear-gradient(var(--soft), var(--soft)) center / 1px 100% no-repeat; }
+.lane > span { position: absolute; top: 0; height: 100%; min-width: 2px; }
+.lane .for { left: 50%; border-radius: 0 4px 4px 0; }
+.lane .against { right: 50%; border-radius: 4px 0 0 4px; }
+.for { background: var(--for); }
+.against { background: var(--against); }
 .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
 .checks li { display: grid; grid-template-columns: 5.2rem 1fr; gap: .8rem; }
 .checks .state { font-weight: 700; }
@@ -104,6 +114,7 @@ td.num, th.num { text-align: right; }
 .chart { width: 100%; }
 .legend { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; font-size: .95rem; color: var(--soft); }
 .legend i { display: inline-block; width: 14px; height: 3px; margin-right: .45rem; vertical-align: middle; }
+.legend i.band { width: 14px; height: 14px; border-radius: 2px; }
 .u-legend { display: none; }
 .readout { min-height: 1.6em; font-size: .95rem; color: var(--soft); }
 .pixels { display: flex; flex-wrap: wrap; gap: 1.5rem 2.5rem; }
@@ -120,7 +131,18 @@ input[type=range] { width: 100%; accent-color: var(--umbra); }
 .confusion { width: auto; }
 .confusion td, .confusion th { padding: .5rem .9rem; }
 
+/* One page about one candidate, made to print on A4 */
+.sheet { display: grid; gap: 1.4rem; max-width: 60rem; }
+.sheet header { display: grid; gap: .5rem; }
+.sheet h1 { font-size: 2.6rem; }
+.sheet h2 { font-size: 1.2rem; margin-bottom: .5rem; }
+.sheet-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 1.4rem 2rem; }
+.sheet .wide { grid-column: 1 / -1; }
+.sheet th { font-weight: 400; }
+.doubts { margin: 0; padding-left: 1.2rem; }
+
 @media (max-width: 860px) {
+  .sheet-grid { grid-template-columns: minmax(0, 1fr); }
   .hero, .main-view, .two, .three { grid-template-columns: minmax(0, 1fr); }
   .hero figure { order: -1; max-width: 26rem; }
   .main-view > div:first-child { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -129,4 +151,18 @@ input[type=range] { width: 100%; accent-color: var(--umbra); }
 }
 @media (prefers-reduced-motion: reduce) {
   .working .planet { animation: none; }
+}
+@page { size: A4; margin: 11mm; }
+@media print {
+  body { background: #fff; font-size: 9.5pt; line-height: 1.4; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .top, footer, .noprint, .skip { display: none; }
+  main { width: 100%; padding: 0; min-height: 0; }
+  .panel { padding: 0; }
+  .sheet { gap: .8rem; }
+  .sheet h1 { font-size: 20pt; }
+  .sheet h2 { font-size: 12pt; margin-bottom: .2rem; }
+  .sheet-grid { gap: .9rem 1.6rem; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  .sheet section { break-inside: avoid; }
+  .sheet th, .sheet td { padding-block: .25rem; }
+  .note, .legend, .soft { font-size: 8.5pt; }
 }

@@ -59,7 +59,8 @@ def model_version() -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:10] if path.exists() else "rules"
 
 
-VERSION = model_version()
+RESULT_FORMAT = 3  # raise when analyze() returns something new, so old saved results are not reused
+VERSION = f"{model_version()}_{RESULT_FORMAT}"
 
 
 def start(work) -> dict:
