@@ -14,6 +14,7 @@ outputs/
 *.joblib
 # The published model IS tracked, so that a fresh clone can predict (about 3 MB)
 !models/skia.pt
+!models/skia_sectors.pt
 !models/explain_background.npz
 models/kepler_*.pt
 

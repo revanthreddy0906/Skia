@@ -58,10 +58,12 @@ def model_version() -> str:
     if not path.exists():
         return "rules"
     sure = pipeline.sure_from()
-    return confidence.model_id(path) + (f"-{sure:.2f}" if sure else "")
+    joined = MODEL_DIR / pipeline.SECTOR_MODEL_FILE
+    return (confidence.model_id(path) + (f"-{sure:.2f}" if sure else "")
+            + (f"-{confidence.model_id(joined)}" if joined.exists() else ""))
 
 
-RESULT_FORMAT = 5  # raise when analyze() returns something new, so old saved results are not reused
+RESULT_FORMAT = 6  # raise when analyze() returns something new, so old saved results are not reused
 VERSION = f"{model_version()}_{RESULT_FORMAT}"
 
 

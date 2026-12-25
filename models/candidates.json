@@ -1,9 +1,9 @@
 {
  "score": "app",
  "average_precision_on_validation": {
-  "app": 0.9568,
+  "app": 0.9567,
   "alone": 0.9517,
-  "joined": 0.9508
+  "joined": 0.9502
  },
  "signals": 322,
  "planets": 139,
@@ -68,10 +68,10 @@
   "signals": 12,
   "planets": 9,
   "in_top": {
-   "share": 0.8333,
-   "count": 6,
-   "low": 0.4365,
-   "high": 0.9699
+   "share": 1.0,
+   "count": 3,
+   "low": 0.4385,
+   "high": 1.0
   }
  },
  "extra_false_positives_in_top": {

@@ -17,17 +17,34 @@ from .search import match_period, search
 from .views import N_GLOBAL, N_LOCAL, bin_median, make_example
 
 MODEL_FILE = "skia.pt"
+SECTOR_MODEL_FILE = "skia_sectors.pt"   # for dips too faint for single sectors
 
 
-@lru_cache(maxsize=1)
-def load_model():
-    """The trained ensemble, or None when no checkpoint has been published yet."""
-    path = MODEL_DIR / MODEL_FILE
+def _load(name):
+    path = MODEL_DIR / name
     if not path.exists():
         return None
     from .train import Ensemble
 
     return Ensemble.load(path)
+
+
+@lru_cache(maxsize=1)
+def load_model():
+    """The trained ensemble, or None when no checkpoint has been published yet."""
+    return _load(MODEL_FILE)
+
+
+@lru_cache(maxsize=1)
+def load_sector_model():
+    """The ensemble that learned from joined sectors too, or None."""
+    return _load(SECTOR_MODEL_FILE)
+
+
+def load_model_for(joined: bool):
+    """The model for one sector or for joined ones, or None when nothing was published."""
+    model = load_model()
+    return (load_sector_model() or model) if joined and model else model
 
 
 def _numbers(x, digits=6):
@@ -39,11 +56,14 @@ def _number(v, digits=6):
     return round(float(v), digits) if v is not None and np.isfinite(v) else None
 
 
-def classify(example: dict) -> dict:
-    """Class probabilities from the model, or the rules alone when there is no model."""
+def classify(example: dict, joined: bool = False) -> dict:
+    """Class probabilities from the model, or the rules alone when there is no model.
+
+    `joined` says that the example comes from several sectors, which has its own model.
+    """
     rules = {"class": vetting.rule_based_class(example["named"]),
              "checks": vetting.checks(example["named"])}
-    model = load_model()
+    model = load_model_for(joined)
     if model is None:
         return {"method": "rules", "class": rules["class"], "probabilities": None,
                 "spread": None, "rules": rules}
@@ -59,12 +79,12 @@ def classify(example: dict) -> dict:
 def classify_sectors(sectors: list[dict], example: dict, signal) -> tuple[dict, dict]:
     """Classify a signal found in several sectors together: (answer, example to explain).
 
-    The model learned from single sectors. When single sectors show the dip clearly, it
-    judges each of them and the answers are averaged, which keeps it inside what it has
-    seen. Only a dip too faint for that is judged from all sectors joined. An average has
-    no single input to explain, so that is the sector most sure of the answer.
+    When single sectors show the dip clearly, the single-sector model judges each of them and
+    the answers are averaged. Only a dip too faint for that is judged from all sectors joined,
+    by the model that learned from joined sectors: scripts/train_sectors.py compares the two.
+    An average has no single input to explain, so that is the sector most sure of the answer.
     """
-    joined = {**classify(example), "joined": True}
+    joined = {**classify(example, joined=True), "joined": True}
     if joined["probabilities"] is None:
         return joined, example
     answers = []
@@ -94,17 +114,17 @@ def sure_from() -> float | None:
 def is_sure(classification: dict) -> bool | None:
     """Whether the model may name a class. None: no probabilities, or no threshold to use.
 
-    The threshold was measured on single sectors. An answer from joined sectors was never
-    checked on unseen stars, so no probability is enough for one.
+    The threshold was measured on single sectors. For the model that judges joined sectors, no
+    probability made faint answers right 95% of the time on validation stars, so none is enough.
     """
     if not classification["probabilities"] or sure_from() is None:
         return None
     return not classification.get("joined") and max(classification["probabilities"].values()) >= sure_from()
 
 
-def why(example: dict, signal) -> dict | None:
+def why(example: dict, signal, joined: bool = False) -> dict | None:
     """What drove the model's answer: see explain.py. None when there is no model."""
-    model = load_model()
+    model = load_model_for(joined)
     if model is None:
         return None
     import torch
@@ -170,7 +190,7 @@ def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None
             "centroid": {k: _number(example["centroid"].get(k), 4)
                          for k in ("offset_px", "offset_sigma", "error_px")},
             "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),
-            "folded": _folded(example, signal), "why": why(explained, signal), "fit": None, "fit_error": None, "pixels": None,
+            "folded": _folded(example, signal), "why": why(explained, signal, bool(answer.get("joined"))), "fit": None, "fit_error": None, "pixels": None,
         }
         # Last, so that it judges the probabilities the page shows.
         entry["classification"]["sure"] = is_sure(entry["classification"])

@@ -2,6 +2,7 @@
 
     python scripts/rank_candidates.py settled      score stars already settled, none of them trained on
     python scripts/rank_candidates.py candidates   score the unconfirmed candidates (hours)
+    python scripts/rank_candidates.py faint        score only the faint signals again, after a new model for them
     python scripts/rank_candidates.py rank         check, rank, and write models/candidates.*
 
 The first two can be stopped and started again: finished stars are kept in outputs/.
@@ -20,7 +21,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from skia import catalogs, multisector  # noqa: E402
-from skia.candidates import SCORES, attach, measure_star  # noqa: E402
+from skia.candidates import SCORES, attach, measure_star, rescore_faint  # noqa: E402
 from skia.config import MODEL_DIR, OUTPUT_DIR  # noqa: E402
 from skia.evaluate import wilson  # noqa: E402
 from skia.search import match_period  # noqa: E402
@@ -95,6 +96,20 @@ def run_candidates(args):
                 args.workers, args.limit, ephemerides(table))
 
 
+def run_faint(args):
+    index = sector_index()
+    for name in ("settled.jsonl", "candidates.jsonl"):
+        path = OUTPUT_DIR / name
+        stars = [json.loads(line) for line in path.open()]
+        with ProcessPoolExecutor(args.workers) as pool:
+            again = list(pool.map(rescore_faint, stars, [{s: index[r["tic"]][s] for s in r["sectors"]} for r in stars],
+                                  chunksize=8))
+        fresh = path.with_suffix(".new")
+        fresh.write_text("".join(json.dumps(r) + "\n" for r in again))
+        fresh.replace(path)
+        print(f"{name}: {len(again)} stars, {sum(a != b for a, b in zip(again, stars))} changed", flush=True)
+
+
 def read_stars(name) -> dict[int, dict]:
     path = OUTPUT_DIR / name
     return {r["tic"]: r for r in map(json.loads, path.open())} if path.exists() else {}
@@ -107,8 +122,8 @@ def check_ranking(table: pd.DataFrame) -> dict:
     from skia.evaluate import bootstrap_table
 
     table = table.assign(planet=table["disp"].isin(["CP", "KP"]))
-    # Faint dips are judged on joined sectors, which the model never trained on. They are few
-    # here, so they are listed apart and do not count in the scores below.
+    # Faint dips go to a second model, whose scores are less certain. They are few here, so
+    # they are listed apart and do not count in the scores below.
     val = table[table["split"] == "val"]
     test = table[table["split"].isin(["test", "holdout"])]
     faint, test = test[test["faint"]], test[~test["faint"]]
@@ -213,6 +228,7 @@ if __name__ == "__main__":
     s.add_argument("--limit", type=int, default=0, help="only this many stars, as a trial")
     s = steps.add_parser("candidates")
     s.add_argument("--limit", type=int, default=0, help="only this many stars, as a trial")
+    steps.add_parser("faint")
     steps.add_parser("rank")
     args = parser.parse_args()
-    {"settled": run_settled, "candidates": run_candidates, "rank": run_rank}[args.step](args)
+    {"settled": run_settled, "candidates": run_candidates, "faint": run_faint, "rank": run_rank}[args.step](args)

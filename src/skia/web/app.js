@@ -331,7 +331,7 @@ function leaning(c) {
 /** How the probabilities came about, and when they are enough to name a cause. */
 function judged(c, r) {
   const best = c.sure === false ? "" : `Skia's best reading is ${CLASS_TEXT[c.class]}. `;
-  if (c.joined) return `${best}The dip is too faint to judge in single sectors, which is what the networks learned from. ${c.sure === false ? "Skia names no cause for such dips, because its answers on joined sectors have not been checked on unseen stars." : "Read these numbers with care."}`;
+  if (c.joined) return `${best}The dip is too faint to judge in single sectors, so networks that learned from joined sectors judged all of them together. ${c.sure === false ? "Skia names no cause for such dips: on stars kept for checking, not even its most confident answers were right often enough." : "Read these numbers with care."}`;
   return `${best}${c.sectors_judged ? `This is the average over the ${c.sectors_judged} sectors that show the dip clearly. ` : ""}${r.model.sure_from ? `Skia names a cause only when a bar reaches the ${(100 * r.model.sure_from).toFixed(0)}% line, because <a href="#/results">its weaker answers are often wrong</a>.` : ""}`;
 }
 

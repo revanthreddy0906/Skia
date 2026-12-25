@@ -6,10 +6,11 @@ where the catalogue says the dips are. A candidate then has to pass two separate
     found       our own search reports the catalogued period (or its half or double)
     transit     the classifier says the dips look like a transit
 
-The classifier learned from single sectors, so every signal is scored three ways: on the
-sectors joined together, on each sector alone and averaged, and as the app does it (alone
-where single sectors show the dip clearly, joined where they do not). Settled stars decide
-which score the ranking uses.
+Every signal is scored three ways: on the sectors joined together, on each sector alone and
+averaged, and as the app does it (alone where single sectors show the dip clearly, joined
+where they do not). Settled stars decide which score the ranking uses. The first model does
+all of it, except that a dip too faint for single sectors goes to the model trained on
+joined ones, as in the app.
 
 A high rank means "worth a closer look". It is not a discovery and not a confirmation.
 """
@@ -24,7 +25,7 @@ import pandas as pd
 from . import multisector, vetting
 from .config import CLASSES, MIN_SNR
 from .download import _get, BUCKET, read_fits
-from .pipeline import load_model
+from .pipeline import load_model, load_model_for
 from .preprocess import clean, detrend, fold
 from .search import match_period, search
 from .views import make_example
@@ -48,13 +49,18 @@ def fetch(keys: dict[int, str]) -> list[dict]:
     return lcs
 
 
-def _predict(examples: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+def _predict(examples: list[dict], model) -> tuple[np.ndarray, np.ndarray]:
     views = {k: np.stack([e["views"][k] for e in examples]) for k in examples[0]["views"]}
-    return load_model().predict(views, np.stack([e["scalars"] for e in examples]))
+    return model.predict(views, np.stack([e["scalars"] for e in examples]))
 
 
 def _rounded(probs) -> dict:
     return {c: round(float(p), 4) for c, p in zip(CLASSES, probs)}
+
+
+def is_faint(n_sectors: int, n_clear: int) -> bool:
+    """Too faint for single sectors, so judged on joined ones. The app is never sure of these."""
+    return n_sectors > 1 and n_clear < 2
 
 
 def score_signal(lcs: list[dict], period_d: float, t0: float, dur_d: float) -> dict:
@@ -67,9 +73,11 @@ def score_signal(lcs: list[dict], period_d: float, t0: float, dur_d: float) -> d
             alone.append(make_example(lc, period_d, t0, dur_d))
         except ValueError:
             continue  # too few dips in that sector
-    probs, spread = _predict([joined, *alone])
+    probs, spread = _predict([joined, *alone], load_model())
     named = joined["named"]
     clear = [1 + i for i, e in enumerate(alone) if 10 ** e["named"]["log_snr"] >= MIN_SNR]
+    if is_faint(len(lcs), len(clear)):
+        probs[0], spread[0] = (x[0] for x in _predict([joined], load_model_for(True)))
     return {
         "joined": _rounded(probs[0]), "spread": round(float(spread[0, 0]), 4),
         "alone": _rounded(probs[1:].mean(0)) if alone else None,
@@ -119,6 +127,16 @@ def measure_star(tic: int, keys: dict[int, str], catalogued=(), max_signals: int
     return out
 
 
+def rescore_faint(star: dict, keys: dict[int, str]) -> dict:
+    """The same star with its faint signals scored again, for when only the model for them changed."""
+    faint = [s for s in star["signals"] if "app" in s and is_faint(len(star["sectors"]), s["sectors_clear"])]
+    if faint:
+        lcs = fetch(keys)
+        for s in faint:
+            s |= score_signal(lcs, s["period_d"], s["t0_btjd"], s["dur_d"])
+    return star
+
+
 def match(signals: list[dict], period_d: float, t0: float, dur_d: float) -> tuple[dict | None, str]:
     """The found signal that is the catalogued one, and how the periods relate."""
     for s in signals:
@@ -150,8 +168,7 @@ def attach(table: pd.DataFrame, stars: dict[int, dict]) -> pd.DataFrame:
               "sectors": " ".join(map(str, star["sectors"])), "star_error": star["error"], "tmag": star.get("tmag"), "star_radius": star.get("radius")}
         for k in SCORES:
             r[k] = s[k]["transit"] if s and s[k] else 0.0
-        # Faint: judged on joined sectors only. The app never calls such an answer sure either.
-        r["faint"] = bool(s and len(star["sectors"]) > 1 and s["sectors_clear"] < 2)
+        r["faint"] = bool(s and is_faint(len(star["sectors"]), s["sectors_clear"]))
         if s:
             r |= {"our_period_d": s["period_d"], "our_t0_btjd": s["t0_btjd"], "our_dur_d": s["dur_d"],
                   "our_depth": s["depth"], "n_dips": int(s["n_transits"]), "snr": 10 ** s["log_snr"],

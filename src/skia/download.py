@@ -6,6 +6,7 @@ touch the disk. The bucket needs no account. Its layout is
     tess/public/tid/s{sector}/{TIC as 16 digits, split in fours}/..._s_lc.fits
 """
 
+import http.client
 import io
 import time as _time
 import urllib.error
@@ -53,9 +54,9 @@ def _get(url: str, tries: int = 4, first_bytes: int | None = None) -> bytes:
         except urllib.error.HTTPError as err:
             if err.code < 500 or attempt == tries - 1:
                 raise
-        except OSError:
+        except (OSError, http.client.HTTPException) as err:  # the second: cut off half way
             if attempt == tries - 1:
-                raise
+                raise err if isinstance(err, OSError) else OSError(f"Download was cut off: {err}") from err
         _time.sleep(2**attempt)
 
 

@@ -99,20 +99,26 @@ def test_combined_analysis_is_plain_json(star, monkeypatch):
 
 @pytest.mark.parametrize("depth, judged", [(0.01, 3), (1.6e-4, None)])
 def test_clear_dips_are_judged_sector_by_sector(star, monkeypatch, depth, judged):
-    """The model only knows single sectors, so it gets them whenever they show the dip."""
+    """Clear dips go to the single-sector model, faint ones to the one that knows joined sectors."""
     class Model:
         arch, models = "fake", [None]
 
         def predict(self, views, scalars):
             return np.array([[0.7, 0.1, 0.1, 0.1]]), np.zeros((1, 4))
 
+    class Joined(Model):
+        def predict(self, views, scalars):
+            return np.tile([0.6, 0.2, 0.1, 0.1], (len(scalars), 1)), np.zeros((len(scalars), 4))
+
     monkeypatch.setattr(pipeline, "load_model", lambda: Model())
+    monkeypatch.setattr(pipeline, "load_sector_model", lambda: Joined())
     monkeypatch.setattr(pipeline, "sure_from", lambda: 0.5)
-    monkeypatch.setattr(pipeline, "why", lambda example, signal: None)  # has its own tests
+    monkeypatch.setattr(pipeline, "why", lambda example, signal, joined: None)  # has its own tests
     noise = 5e-4 if judged else 1e-3
     got = pipeline.analyze(sectors_of(star, n=3 if judged else 6, depth=depth, noise=noise), fit=False, max_signals=1)
     answer = got["signals"][0]["classification"]
     assert answer["class"] == "transit" and answer.get("sectors_judged") == judged
     assert answer.get("explained_sector") == (5 if judged else None)
-    # Joined sectors were never checked on unseen stars, so no cause is named for them.
+    # No confidence was enough for faint dips on validation stars, so no cause is named for them.
     assert answer["sure"] is bool(judged)
+    assert answer["probabilities"]["transit"] == (0.7 if judged else 0.6)

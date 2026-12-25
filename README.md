@@ -101,6 +101,35 @@ higher than the 34% above because stars with many sectors are a different sample
 this table only. The thresholds were chosen on 60 other stars. From 3 Earth radii up, one sector
 already does most of the work. `scripts/measure_sectors.py` repeats the measurement.
 
+### A model for dips too faint for one sector
+
+The first model learned from single sectors, so its answers on joined ones were a guess. A second
+one learned from both: the 1,709 training signals, 1,547 views of real ones in several sectors
+at once, and quiet stars with something faint hidden in every sector. Hidden were made-up planets of
+1 to 4 Earth radii, and real eclipses and blends scaled down until they were faint.
+
+It was compared with the app on 1,014 signals of unseen stars that the combined search shows. The
+rule for using it was written into `scripts/train_sectors.py` before any score was seen. It had to
+lower the log loss (how far the probabilities are from the truth) by more than chance.
+
+| Faint dips, under two clear sectors | Log loss, before | Log loss, new | Change for the better (95% range) |
+|---|---|---|---|
+| All 199 | 1.73 | 0.87 | 0.86 (0.69 to 1.04) |
+| 83 without the scaled-down eclipses and blends | 0.68 | 0.75 | -0.08 (-0.24 to +0.07) |
+| 14 real ones only | 0.36 | 0.66 | -0.31 (-0.59 to +0.00) |
+
+- **It meets the rule, so the app uses it for faint dips.** It calls 7 of the 137 faint signals that
+  are not planets transits, where the first model called 28.
+- **The gain is about eclipses and blends, not planets.** Both models recognise 36 of 53 hidden
+  planets. Nearly all of the gain is on scaled-down copies, made the same way as those in training.
+  On real faint signals there is no sign of a gain, and only 14 to judge by.
+- **Skia still says "not sure" for every faint dip.** On 85 validation signals no level of confidence
+  was right 95% of the time: above 90% it was right for 17 of 20.
+- **Clear dips stay with the first model,** judged sector by sector and averaged. On 338 real ones the
+  new model changes macro F1 by -0.01 (-0.11 to +0.09).
+- The mix of planets, eclipses and blends among faint dips was chosen by us, and nobody knows the
+  true one. The probabilities depend on it.
+
 ## Unconfirmed candidates, ranked
 
 NASA lists 5,284 TESS signals that nobody has settled yet. Skia searched the 3,721 of them that have
@@ -135,13 +164,14 @@ The final list has 2,889 candidates, 381 of them at 0.9 or more. Read it with th
   can also be a small star, which a light curve alone cannot tell apart.
 - **One sector is weaker evidence.** 106 of the 381 have a single sector. In the settled check only
   3 of 5 such top scorers were planets, against 42 of 45 with two or more clear sectors.
-- 112 very faint dips are listed apart: their scores were tested on just 12 settled signals.
+- 112 very faint dips are listed apart, scored by the second model. 16 of them reach 0.9, where the
+  first model had put 38. Only 12 settled signals were this faint, too few to say which is right.
 - Published planets, noted binaries, training stars and signals the search missed are left out.
 
 `models/candidates.csv` is the list and `models/candidates.json` holds the checks. The app shows both
 under Candidates, with a one-page summary for each that prints on A4. To repeat it, run
 `scripts/rank_candidates.py` with `settled`, `candidates`, then `rank`; the first two take hours and
-pick up where they stopped.
+pick up where they stopped. `faint` scores only the faint dips again, in about two minutes.
 
 ## Did more training data help? No
 
@@ -232,8 +262,8 @@ columns had no part in choosing it. Brackets are 95% ranges from resampling star
 - **Unexplained false positives** called transits with confidence: 3%, down from 12%.
 - **Even some easy planets get "not sure".** WASP-121 b in sector 7 scores 68% transit, 27% eclipse.
 - **Several sectors together:** an average over clear sectors is held to the same line, though the
-  line was not measured on averages. A dip too faint for that always gets "not sure", because the
-  model's answers on joined sectors have not been checked on unseen stars.
+  line was not measured on averages. A dip too faint for that always gets "not sure": see
+  "A model for dips too faint for one sector".
 - The line was measured on single sectors, with this model. `models/confidence.json` holds it, and
   the app ignores that file if it belongs to another model.
 
@@ -289,11 +319,9 @@ repeats the check in the table on the full dataset.
 ## Known limits
 
 - Periods from 0.4 to 13 days, also when sectors are combined.
-- The model was trained on single sectors. For combined sectors it judges each one that shows the dip
-  clearly and averages. Fainter dips are judged from the joined data, which it was not trained for,
-  so read those probabilities with care. For an average, the reasons shown are those of the sector
-  most sure of the answer. A check on 120 training stars found no large loss (31 of 35 blends still
-  called blends), but no unseen stars were used for this.
+- Combined sectors have two judges. A dip that single sectors show clearly is judged in each of them
+  and averaged, and the reasons shown are those of the sector most sure of the answer. A fainter one
+  is judged from the joined data by a second model, tested mostly on made-up signals.
 - Combining needs a steady rhythm: a planet whose transits come early or late by hours is smeared out.
 - The eclipsing binary catalogue contains some blends. The build prints how many of its dips sit
   over a pixel from the target, and leaves the labels alone.
@@ -315,6 +343,7 @@ src/skia/download.py     light curves and pixels from MAST
 src/skia/preprocess.py   clean, detrend, fold
 src/skia/search.py       TLS or BLS search, significance, period aliases
 src/skia/multisector.py  search several sectors of one star together
+src/skia/sector_examples.py  faint training signals seen in several sectors
 src/skia/centroid.py     which star dimmed: centroids and difference image
 src/skia/views.py        one signal -> network inputs (shared by training and the app)
 src/skia/vetting.py      rule-based checks
