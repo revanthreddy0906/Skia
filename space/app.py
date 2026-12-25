@@ -14,7 +14,7 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-REVISION = "9635fac5d9962a31d32900fb75fbcae5e260cb5a"
+REVISION = "5063f44d4c677346fb624cc1efdd30b651578795"
 SOURCE = f"https://codeload.github.com/revanthreddy0906/skia/tar.gz/{REVISION}"
 
 home = Path("/tmp/skia")

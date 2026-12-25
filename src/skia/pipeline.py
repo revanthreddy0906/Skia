@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import explain, multisector, vetting
+from . import confidence, explain, multisector, vetting
 from .centroid import difference_image
 from .config import CLASSES, MIN_SDE, MIN_SNR, MODEL_DIR
 from .preprocess import bin_time, clean, detrend, fold
@@ -64,7 +64,7 @@ def classify_sectors(sectors: list[dict], example: dict, signal) -> tuple[dict, 
     seen. Only a dip too faint for that is judged from all sectors joined. An average has
     no single input to explain, so that is the sector most sure of the answer.
     """
-    joined = classify(example)
+    joined = {**classify(example), "joined": True}
     if joined["probabilities"] is None:
         return joined, example
     answers = []
@@ -81,7 +81,25 @@ def classify_sectors(sectors: list[dict], example: dict, signal) -> tuple[dict, 
         joined[key] = {c: round(float(np.mean([a[key][c] for a, _, _ in answers])), 4) for c in CLASSES}
     name = max(CLASSES, key=joined["probabilities"].get)
     _, surest, sector = max(answers, key=lambda a: a[0]["probabilities"][name])
-    return {**joined, "class": name, "sectors_judged": len(answers), "explained_sector": sector}, surest
+    return {**joined, "joined": False, "class": name, "sectors_judged": len(answers), "explained_sector": sector}, surest
+
+
+@lru_cache(maxsize=1)
+def sure_from() -> float | None:
+    """The confidence an answer needs, or None when it was never measured for this model."""
+    measured = confidence.load(MODEL_DIR / MODEL_FILE)
+    return measured and measured["threshold"]
+
+
+def is_sure(classification: dict) -> bool | None:
+    """Whether the model may name a class. None: no probabilities, or no threshold to use.
+
+    The threshold was measured on single sectors. An answer from joined sectors was never
+    checked on unseen stars, so no probability is enough for one.
+    """
+    if not classification["probabilities"] or sure_from() is None:
+        return None
+    return not classification.get("joined") and max(classification["probabilities"].values()) >= sure_from()
 
 
 def why(example: dict, signal) -> dict | None:
@@ -154,6 +172,8 @@ def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None
             "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),
             "folded": _folded(example, signal), "why": why(explained, signal), "fit": None, "fit_error": None, "pixels": None,
         }
+        # Last, so that it judges the probabilities the page shows.
+        entry["classification"]["sure"] = is_sure(entry["classification"])
         if fit and entry["classification"]["class"] == "transit":
             progress(f"Fitting a transit model to signal {i}")
             try:
@@ -181,7 +201,7 @@ def analyze(lc: dict | list[dict], *, max_signals=3, fit=True, fetch_pixels=None
         "star": {k: _number(lc.get(k), 4) for k in ("tmag", "teff", "logg", "radius", "ra", "dec")}
         | {"tic": lc.get("tic"), "sector": lc.get("sector"), "sectors": lc.get("sectors")},
         "signals": results, "min_sde": multisector.MIN_POWER if sectors else MIN_SDE, "min_snr": MIN_SNR,
-        "model": None if model is None else {"arch": model.arch, "networks": len(model.models)},
+        "model": None if model is None else {"arch": model.arch, "networks": len(model.models), "sure_from": sure_from()},
         "light_curve": {
             "time": _numbers(t10, 4), "flux": _numbers(f10), "trend": _numbers(trend10),
             "flat": _numbers(flat10), "momentum_dumps": _numbers(np.unique(np.round(lc["momentum_dumps"], 2)), 2),

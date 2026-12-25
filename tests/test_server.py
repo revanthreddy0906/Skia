@@ -55,7 +55,7 @@ def test_sandbox_reports_what_was_hidden(client):
 
 def test_no_model_means_no_scores(client):
     assert client.get("/api/metrics").json() == {
-        "metrics": None, "measurements": None, "sector_measurements": None}
+        "metrics": None, "measurements": None, "sector_measurements": None, "confidence": None}
     assert client.get("/api/predictions").json() == []
     assert client.get("/api/candidates").json() == {"check": None, "rows": []}
     assert client.get("/").status_code == 200

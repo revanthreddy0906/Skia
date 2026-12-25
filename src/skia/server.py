@@ -7,7 +7,6 @@ saved and served from disk the next time.
 """
 
 import contextvars
-import hashlib
 import json
 import logging
 import threading
@@ -23,7 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import multisector, pipeline
+from . import confidence, multisector, pipeline
 from .config import DATA_DIR, MODEL_DIR
 from .download import fetch_key, fetch_pixels, find_sectors
 from .views import EARTH_RADII_PER_SUN
@@ -54,12 +53,15 @@ class Sandbox(BaseModel):
 
 
 def model_version() -> str:
-    """Changes when a new checkpoint is published, so old results are not reused."""
+    """Changes with the checkpoint or its "not sure" threshold, so old results are not reused."""
     path = MODEL_DIR / pipeline.MODEL_FILE
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:10] if path.exists() else "rules"
+    if not path.exists():
+        return "rules"
+    sure = pipeline.sure_from()
+    return confidence.model_id(path) + (f"-{sure:.2f}" if sure else "")
 
 
-RESULT_FORMAT = 3  # raise when analyze() returns something new, so old saved results are not reused
+RESULT_FORMAT = 4  # raise when analyze() returns something new, so old saved results are not reused
 VERSION = f"{model_version()}_{RESULT_FORMAT}"
 
 
@@ -209,6 +211,7 @@ def metrics():
     for name in ("metrics", "measurements", "sector_measurements"):
         path = MODEL_DIR / f"{name}.json"
         out[name] = json.loads(path.read_text()) if path.exists() else None
+    out["confidence"] = confidence.load(MODEL_DIR / pipeline.MODEL_FILE)
     return out
 
 
