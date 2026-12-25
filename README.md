@@ -255,8 +255,11 @@ repeats the check in the table on the full dataset.
   over a pixel from the target, and leaves the labels alone.
 - "Other" examples are the strongest noise peaks of stars in neither catalogue. A few could be real.
 - Planet fits use one sector and assume a circular orbit. A fit whose chains did not settle is marked.
-  The 68% ranges for duration and depth are too narrow: in 48 fits they held the catalogue value
-  only about 45% of the time.
+  In 299 planets hidden in real light curves, the 68% ranges held the true duration 70% of the time
+  and the true depth 70% (`scripts/check_fit_ranges.py` repeats this kind of check).
+- Catalogue values agree less often. In 88 known planets the ranges held the catalogue's duration 35%
+  of the time and its depth 41%, or 56% and 47% once the catalogue's own errors are added. Entries
+  whose depth is a whole number of ppm disagree most. Do not read a range as agreement with the catalogue.
 - There are few blends: 182 to train on, 39 in test and 31 in the unseen sectors.
 - TRICERATOPS false-positive probabilities are not included.
 

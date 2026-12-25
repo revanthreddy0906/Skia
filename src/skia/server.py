@@ -61,7 +61,7 @@ def model_version() -> str:
     return confidence.model_id(path) + (f"-{sure:.2f}" if sure else "")
 
 
-RESULT_FORMAT = 4  # raise when analyze() returns something new, so old saved results are not reused
+RESULT_FORMAT = 5  # raise when analyze() returns something new, so old saved results are not reused
 VERSION = f"{model_version()}_{RESULT_FORMAT}"
 
 
