@@ -165,6 +165,50 @@ Each row compares a model with the same recipe trained on the first dataset alon
 
 Full numbers are in `models/more-data/`. To repeat it, run `kaggle_run.py more`, then `train`.
 
+## Did pretraining on unlabelled stars help? Not enough to switch
+
+Labels are scarce, but TESS has 2-minute data on almost 600,000 stars. We ran our search on one random
+sector of 20,000 of them and kept 20,795 signals with no label. A network then learned to restore hidden
+parts of each signal: 40% of every view, some whole views and some of the numbers. After that it was
+trained on the same 1,709 labelled signals as the app's model.
+
+Validation, test, unseen-sector and unexplained-false-positive stars were left out of the unlabelled
+data, with everything within 3 arcmin of them and sectors 14, 34 and 55. The score is macro F1.
+
+| Model | Pretrained on | Test | Unseen sectors | Change from the app's model (95% range) | Unexplained false positives called transits |
+|---|---|---|---|---|---|
+| **CNN in the app** | Kepler | **0.87** | **0.79** | | **12%** |
+| CNN, same recipe again | Kepler | 0.84 | 0.77 | -0.021 (-0.045 to +0.001) | 15% |
+| CNN | unlabelled TESS | 0.84 | 0.79 | -0.012 (-0.040 to +0.013) | 17% |
+| CNN | unlabelled TESS, then Kepler | 0.85 | 0.82 | +0.001 (-0.026 to +0.028) | 17% |
+| Transformer | Kepler | 0.80 | 0.73 | -0.057 (-0.092 to -0.024) | 17% |
+| Transformer | unlabelled TESS | 0.85 | 0.74 | -0.025 (-0.053 to +0.005) | 18% |
+| Transformer | unlabelled TESS, then Kepler | 0.83 | 0.75 | -0.036 (-0.065 to -0.007) | 14% |
+| Large transformer | Kepler | 0.81 | 0.73 | -0.050 (-0.082 to -0.019) | 13% |
+| Large transformer | unlabelled TESS | 0.84 | 0.78 | -0.021 (-0.055 to +0.011) | 21% |
+| Large transformer | unlabelled TESS, then Kepler | 0.83 | 0.75 | -0.032 (-0.065 to +0.002) | 20% |
+
+- **The app keeps its model.** The rule was fixed before any score was seen: the network that is best
+  on validation (the transformer pretrained on unlabelled TESS) had to gain more than chance on test
+  and unseen sectors together, and call at most 2 points more unexplained false positives transits. It
+  fails both.
+- **It probably helps a little.** All six pretrained networks scored above the same network pretrained
+  on Kepler alone, by 0.009 to 0.032. No single gain is clearly more than chance: the largest, for the
+  transformer, has a range of 0.000 to 0.064. The six share data and test stars, so they are not six
+  separate confirmations.
+- **It closes most of the transformer's gap to the CNN,** which suggests that too little data was
+  part of its problem. It does not put it ahead.
+- **More false planets is the cost.** Five of the six call more unexplained false positives transits
+  than their Kepler-only twin.
+- **Learning worked:** the CNN's error on hidden parts fell to 0.108, against 0.221 for always answering
+  with the average signal (transformer 0.111, large transformer 0.115).
+- The large transformer's pretraining was repeated once at a lower learning rate, because its first run
+  had stopped early. No label had been used by then.
+
+Full numbers are in `models/unlabelled/`. To repeat it, run `scripts/build_unlabelled.py`, then
+`scripts/compare_unlabelled.py`. No GPU is needed: collecting took about 1.7 hours and training 6 to
+7 on four CPU cores.
+
 ## When it says "not sure"
 
 The app names a cause only when its highest probability is 84% or more. That is the lowest level at
@@ -276,6 +320,8 @@ src/skia/views.py        one signal -> network inputs (shared by training and th
 src/skia/vetting.py      rule-based checks
 src/skia/dataset.py      build examples in parallel, freeze the splits
 src/skia/extra.py        more training examples, kept away from the test stars
+src/skia/unlabelled.py   signals of ordinary stars without labels, kept away from the test stars
+src/skia/masked.py       pretraining: hide parts of a signal and restore them
 src/skia/model.py        multi-view CNN, and the transformer experiment
 src/skia/train.py        Kepler pretraining, fine-tuning, ensemble, calibration
 src/skia/explain.py      what drove each answer

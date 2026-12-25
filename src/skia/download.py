@@ -44,10 +44,11 @@ STAR_KEYS = {
 }
 
 
-def _get(url: str, tries: int = 4) -> bytes:
+def _get(url: str, tries: int = 4, first_bytes: int | None = None) -> bytes:
+    headers = {"Range": f"bytes=0-{first_bytes - 1}"} if first_bytes else {}
     for attempt in range(tries):
         try:
-            with urllib.request.urlopen(url, timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:
                 return r.read()
         except urllib.error.HTTPError as err:
             if err.code < 500 or attempt == tries - 1:

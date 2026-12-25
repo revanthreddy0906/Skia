@@ -1,5 +1,7 @@
 """The classifiers: a multi-view CNN, and a small transformer over the same inputs."""
 
+from functools import partial
+
 import torch
 from torch import nn
 
@@ -55,16 +57,28 @@ class ExoNet(nn.Module):
             nn.Linear(4 * width + 24 + 32, 128), nn.ReLU(), nn.Dropout(dropout),
             nn.Linear(128, 64), nn.ReLU(), nn.Dropout(dropout), nn.Linear(64, n_classes))
 
-    def forward(self, views, scalars):
-        z = torch.cat([
+        self.n_features = 4 * width + 24 + 32
+
+    def features(self, views, scalars):
+        return torch.cat([
             self.whole(views["global"]), self.dip(views["local"]), self.dip(views["secondary"]),
             (self.dip(views["odd"]) - self.dip(views["even"])).abs(),
             self.centroid(views["centroid"]), self.scalars(scalars)], dim=1)
-        return self.head(z)
+
+    def forward(self, views, scalars):
+        return self.head(self.features(views, scalars))
 
     def pretrained_parts(self):
         """The parts Kepler pretraining can teach. Fine-tuned at a lower learning rate."""
         return [self.whole, self.dip]
+
+    def all_encoders(self):
+        """The parts unlabelled TESS signals can teach: those have every view and number."""
+        return [self.whole, self.dip, self.centroid, self.scalars]
+
+    def unknown_to_kepler(self):
+        """The parts that read what the Kepler set does not have."""
+        return [self.centroid, self.scalars]
 
 
 class ExoTransformer(nn.Module):
@@ -86,17 +100,30 @@ class ExoTransformer(nn.Module):
         self.encoder = nn.TransformerEncoder(layer, depth, enable_nested_tensor=False)
         self.head = nn.Sequential(nn.LayerNorm(width), nn.Dropout(dropout), nn.Linear(width, n_classes))
 
-    def forward(self, views, scalars):
+        self.n_features = width
+
+    def tokens(self, views, scalars):
+        """One vector for the whole signal, one for its numbers, then one per patch, in order."""
         tokens = [self.cls.expand(len(scalars), -1, -1), self.scalars(scalars)[:, None]]
         for name, x in views.items():
             n = x.shape[-1] // self.patch
             x = x[..., : n * self.patch].unflatten(-1, (n, self.patch))   # batch, channel, n, patch
             x = x.transpose(1, 2).flatten(2)
             tokens.append(self.embed[name if name in self.embed else "dip"](x) + self.position[name])
-        return self.head(self.encoder(torch.cat(tokens, dim=1))[:, 0])
+        return self.encoder(torch.cat(tokens, dim=1))
+
+    def forward(self, views, scalars):
+        return self.head(self.tokens(views, scalars)[:, 0])
 
     def pretrained_parts(self):
         return [self.embed["global"], self.embed["dip"], self.encoder]
 
+    def all_encoders(self):
+        return [self.embed, self.position, self.scalars, self.encoder, self.cls]
 
-ARCHITECTURES = {"cnn": ExoNet, "transformer": ExoTransformer}
+    def unknown_to_kepler(self):
+        return [self.embed["centroid"], self.scalars]
+
+
+ARCHITECTURES = {"cnn": ExoNet, "transformer": ExoTransformer,
+                 "transformer_large": partial(ExoTransformer, width=128, depth=6)}
