@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(name, "1")  # one process per core already
 
+import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from skia import catalogs, multisector  # noqa: E402
@@ -122,13 +123,18 @@ def check_ranking(table: pd.DataFrame) -> dict:
         bands[f"{low:g} to {min(high, 1):g}"] = wilson(g["planet"])
     unexplained = table[(table["split"] == "train") & (table["label"] == "fp_unspecified")]
     top = test[test[best] >= TOP]
+    # How the score was reached: averaged over sectors, from one sector, or from joined data.
+    kind = np.select([test["found"] == "", test["n_sectors"] == 1, test["sectors_clear"] >= 2],
+                     ["missed", "one_sector", "clear"], "faint")
+    by_evidence = {k: {"signals": int((kind == k).sum()), "in_top": wilson(test["planet"][(kind == k) & (test[best] >= TOP)])}
+                   for k in ("clear", "one_sector", "faint")}
     return {
         "score": best, "average_precision_on_validation": on_val,
         "signals": len(test), "planets": int(test["planet"].sum()),
         "roc_auc": [round(auc(test), 4), *bootstrap_table(test, auc)],
         "average_precision": [round(ap(test), 4), *bootstrap_table(test, ap)],
         "planet_share_by_score": bands,
-        "top": {"at_least": TOP, "planet_share": wilson(top["planet"]),
+        "top": {"at_least": TOP, "planet_share": wilson(top["planet"]), "by_evidence": by_evidence,
                 "planets_kept": wilson(test.loc[test["planet"], best] >= TOP)},
         "extra_false_positives_in_top": wilson(unexplained[best] >= TOP),
         "planets_found_by_search": wilson(test.loc[test["planet"], "found"] != ""),

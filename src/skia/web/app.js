@@ -648,14 +648,14 @@ function sizeInWords(earths) {
 }
 
 /** What stops this one from being called a planet, most specific first. */
-function doubts(x, s) {
+function doubts(x, s, check) {
   const out = [];
   const failed = s.classification.rules.checks.filter((k) => k.passed === false);
   if (failed.length) out.push(`It fails ${failed.length === 1 ? "a check" : `${failed.length} checks`}: ${failed.map((k) => esc(k.name.toLowerCase())).join("; ")}.`);
   if (x.radius_earth == null) out.push("Without the star's size, a dim star or a brown dwarf cannot be ruled out.");
   else if (x.radius_earth > 9) out.push("Brown dwarfs and the smallest stars are this wide too. Only the body's mass can tell them apart.");
   if (x.found !== "P") out.push(`Skia finds ${x.found === "P/2" ? "half" : "twice"} the period in NASA's list.`);
-  if (x.sectors_clear < 2 && x.n_sectors > 1) out.push("The dip is too faint to judge in single sectors, where the score has been tested. Read the score with care.");
+  if (x.sectors_clear < 2 && x.n_sectors > 1) out.push(`The dip is too faint to judge in single sectors. Only ${check.top.by_evidence.faint.signals} settled signals this faint were there to test the score on.`);
   if (x.n_dips < 4) out.push(`Only ${x.n_dips} dips were seen.`);
   out.push("TESS pixels are large, so a neighbouring star could still cause the dips. Sharper images would show it.");
   return out;
@@ -698,17 +698,27 @@ function drawSummary(x, r, s, check, total) {
       <section class="panel"><h2>Every dip, stacked</h2><div class="chart" id="fold"></div>
         <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Planet model</span>` : ""}</div></section>
       <section><h2>Estimates</h2><table><tbody>${facts.map(([k, v]) => `<tr><th>${k}</th><td class="num">${v}</td></tr>`).join("")}</tbody></table></section>
-      <section class="wide panel"><h2>The whole light curve</h2><div class="chart" id="flat"></div>${r.star.sectors ? `<p class="note">Gaps are times when TESS looked elsewhere.</p>` : ""}</section>
+      <section class="wide panel"><h2>The whole light curve</h2><div class="chart" id="flat"></div><p class="note">Ticks at the bottom mark the dips.${r.star.sectors ? " Long breaks between sectors are cut short." : ""}</p></section>
       <section><h2>Checks</h2>${checkList(s.classification.rules.checks)}</section>
       <section><h2>What counted</h2>${s.why?.evidence ? pushBars(s.why) + `<p class="note">For (right) and against (left) the answer "${s.why.class}".</p>` : `<p class="note">No reasons are available without a trained model.</p>`}</section>
-      <section class="wide"><h2>Why this is not a discovery</h2><ul class="doubts">${doubts(x, s).map((d) => `<li>${d}</li>`).join("")}</ul>
+      <section class="wide"><h2>Why this is not a discovery</h2><ul class="doubts">${doubts(x, s, check).map((d) => `<li>${d}</li>`).join("")}</ul>
         ${x.comment ? `<p class="note">Note on ExoFOP: ${esc(x.comment)}</p>` : ""}</section>
     </div></article>`;
   const m = merge({ x: f.hours, y: dimming(f.flux) }, { x: f.bin_hours, y: dimming(f.local) }, ...(fit ? [{ x: fit.model.hours, y: dimming(fit.model.flux) }] : []));
-  chart(main.querySelector("#fold"), { x: m.x, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 230,
+  // Scale to the dip, not to the scatter, or a small planet's dip would look flat.
+  const low = Math.min(...f.local), high = Math.max(...f.local), room = 1.2 * (high - low);
+  chart(main.querySelector("#fold"), { x: m.x, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 230, yRange: [100 * (low - room - 1), 100 * (high + room - 1)],
     series: [{ data: m.ys[0], colour: css("--other"), points: 2 }, { data: m.ys[1], colour: css("--ink"), width: 2 }, ...(fit ? [{ data: m.ys[2], colour: css("--transit"), width: 2.5 }] : [])] });
-  const lc = withGaps(r.light_curve);
-  chart(main.querySelector("#flat"), { x: lc.time, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 170,
+  // Years without data would squeeze the sectors into slivers, so long breaks are cut short.
+  let cut = 0;
+  const days = r.light_curve.time.map((t, i, all) => { if (i && t - all[i - 1] > 3) cut += t - all[i - 1] - 3; return t - all[0] - cut; });
+  const dips = [];
+  r.light_curve.time.forEach((t, i) => {
+    const n = Math.round((t - s.ephemeris.t0_btjd) / x.period_d), middle = s.ephemeris.t0_btjd + n * x.period_d;
+    if (Math.abs(t - middle) < x.dur_d / 2 && dips.at(-1)?.n !== n) dips.push({ n, day: days[i] + middle - t });
+  });
+  const lc = withGaps({ ...r.light_curve, time: days });
+  chart(main.querySelector("#flat"), { x: lc.time, xLabel: "Days of watching", yLabel: "Change (%)", height: 170, marks: dips.map((d) => d.day),
     series: [{ data: dimming(lc.flat), colour: css("--ink"), points: 2 }] });
   main.querySelector("#print").addEventListener("click", () => print());
   scrollTo(0, 0); main.focus({ preventScroll: true });
