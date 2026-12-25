@@ -10,6 +10,7 @@
   --line: #c9d0e0;
   --umbra: #44379b;      /* actions and focus */
   --transit: #257de0; --eclipse: #f47230; --blend: #00b894; --other: #8a91a6;
+  --for: #7a68e0; --against: #f3b94d;   /* what pushed the answer, and what pushed back */
   --bad: #b3261e;
   --display: "Familjen", system-ui, sans-serif;
   --body: "Atkinson", system-ui, sans-serif;
@@ -88,8 +89,18 @@ input[type=text], select { background: var(--panel); border: 1.5px solid var(--i
 .stack { display: grid; gap: 1rem; align-content: start; }
 .bars { display: grid; grid-template-columns: auto 1fr auto; gap: .55rem .9rem; align-items: center; margin: 0; }
 .bars dt { display: contents; }
-.track { height: 16px; }
+.track { height: 16px; position: relative; }
+.bars[style] .track::after { content: ""; position: absolute; left: var(--line-at); top: -4px; bottom: -4px; border-left: 1.5px dashed var(--soft); }
 .fill { display: block; height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; }
+.pushes { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
+.pushes li { display: grid; grid-template-columns: minmax(0, 15.5rem) minmax(5rem, 1fr) 2.8rem; gap: .9rem; align-items: center; }
+.pushes .num { text-align: right; }
+.lane { position: relative; height: 16px; background: linear-gradient(var(--soft), var(--soft)) center / 1px 100% no-repeat; }
+.lane > span { position: absolute; top: 0; height: 100%; min-width: 2px; }
+.lane .for { left: 50%; border-radius: 0 4px 4px 0; }
+.lane .against { right: 50%; border-radius: 4px 0 0 4px; }
+.for { background: var(--for); }
+.against { background: var(--against); }
 .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: .55rem; }
 .checks li { display: grid; grid-template-columns: 5.2rem 1fr; gap: .8rem; }
 .checks .state { font-weight: 700; }
@@ -104,6 +115,7 @@ td.num, th.num { text-align: right; }
 .chart { width: 100%; }
 .legend { display: flex; flex-wrap: wrap; gap: .2rem 1.2rem; font-size: .95rem; color: var(--soft); }
 .legend i { display: inline-block; width: 14px; height: 3px; margin-right: .45rem; vertical-align: middle; }
+.legend i.band { width: 14px; height: 14px; border-radius: 2px; }
 .u-legend { display: none; }
 .readout { min-height: 1.6em; font-size: .95rem; color: var(--soft); }
 .pixels { display: flex; flex-wrap: wrap; gap: 1.5rem 2.5rem; }

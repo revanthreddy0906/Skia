@@ -9,12 +9,12 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import vetting
+from . import confidence, explain, vetting
 from .centroid import difference_image
 from .config import CLASSES, MIN_SDE, MIN_SNR, MODEL_DIR
 from .preprocess import bin_time, clean, detrend, fold
 from .search import match_period, search
-from .views import N_LOCAL, make_example
+from .views import N_GLOBAL, N_LOCAL, bin_median, make_example
 
 MODEL_FILE = "skia.pt"
 
@@ -56,6 +56,50 @@ def classify(example: dict) -> dict:
     }
 
 
+@lru_cache(maxsize=1)
+def sure_from() -> float | None:
+    """The confidence an answer needs, or None when it was never measured for this model."""
+    measured = confidence.load(MODEL_DIR / MODEL_FILE)
+    return measured and measured["threshold"]
+
+
+def is_sure(classification: dict) -> bool | None:
+    """Whether the model may name a class. None: no probabilities, or no threshold to use."""
+    if not classification["probabilities"] or sure_from() is None:
+        return None
+    return max(classification["probabilities"].values()) >= sure_from()
+
+
+def why(example: dict, signal) -> dict | None:
+    """What drove the model's answer: see explain.py. None when there is no model."""
+    model = load_model()
+    if model is None:
+        return None
+    import torch
+
+    # The search library leaves the thread count at "all cores". Two analyses at once then
+    # fight over them, and thousands of small network calls take minutes instead of a second.
+    torch.set_num_threads(1)
+    # Thousands of small questions: not worth a turn on a shared GPU.
+    model = getattr(model, "on_cpu", model)
+    views, scalars = example["views"], example["scalars"]
+    h = explain.highlights(model, views, scalars, signal.period_d, signal.dur_d)
+    half = len(h["value"]) // 2
+    parts = {
+        kind: [{"hours": _number(c * 24, 4), "length": _number(w * 24, 4), "push": _number(v, 3),
+                "key": bool(k)}
+               for c, w, v, k in zip(*(h[name][part] for name in ("centre_d", "length_d", "value", "key")))]
+        for kind, part in (("brightness", slice(half)), ("position", slice(half, None)))}
+    background, kinds = explain.load_background(), None
+    if background:
+        kinds = explain.evidence(model, views, scalars, background, CLASSES.index(h["class"]))["kinds"]
+    return {
+        "class": h["class"], "stretches": parts,
+        "evidence": kinds and {name: _number(v, 3) for name, v in kinds.items()},
+        **{name: _number(h[name], 4) for name in ("probability", "without_key", "only_key", "all_flat")},
+    }
+
+
 def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=lambda _: None) -> dict:
     """Search one light curve, then classify and measure every signal.
 
@@ -82,8 +126,10 @@ def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=la
             "centroid": {k: _number(example["centroid"].get(k), 4)
                          for k in ("offset_px", "offset_sigma", "error_px")},
             "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),
-            "folded": _folded(example, signal), "fit": None, "fit_error": None, "pixels": None,
+            "folded": _folded(example, signal), "why": why(example, signal), "fit": None, "fit_error": None, "pixels": None,
         }
+        # Last, so that it judges the probabilities the page shows.
+        entry["classification"]["sure"] = is_sure(entry["classification"])
         if fit and entry["classification"]["class"] == "transit":
             progress(f"Fitting a transit model to signal {i}")
             try:
@@ -110,7 +156,7 @@ def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=la
         "star": {k: _number(lc.get(k), 4) for k in ("tmag", "teff", "logg", "radius", "ra", "dec")}
         | {"tic": lc.get("tic"), "sector": lc.get("sector")},
         "signals": results, "min_sde": MIN_SDE, "min_snr": MIN_SNR,
-        "model": None if model is None else {"arch": model.arch, "networks": len(model.models)},
+        "model": None if model is None else {"arch": model.arch, "networks": len(model.models), "sure_from": sure_from()},
         "light_curve": {
             "time": _numbers(t10, 4), "flux": _numbers(f10), "trend": _numbers(trend10),
             "flat": _numbers(flat10), "momentum_dumps": _numbers(np.unique(np.round(lc["momentum_dumps"], 2)), 2),
@@ -152,6 +198,8 @@ def _folded(example, signal) -> dict:
         # The network's centroid input, turned back into pixels.
         "centroid_px": [_numbers(3 * np.arctanh(np.clip(v, -0.99, 0.99)), 3)
                         for v in example["views"]["centroid"]],
+        "orbit_hours": _numbers(((np.arange(N_GLOBAL) + 0.5) / N_GLOBAL - 0.5) * signal.period_d * 24, 4),
+        "orbit": _numbers(bin_median(phase, flat, N_GLOBAL, signal.period_d / 2)),
         "depth": _number(depth),
     }
 

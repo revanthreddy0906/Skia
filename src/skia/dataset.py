@@ -52,7 +52,12 @@ def assign_sectors(labels: pd.DataFrame, index: dict) -> pd.DataFrame:
 
 
 def _same_dip(signal, row) -> str | None:
-    """Is a searched signal the catalogued one? Period within 1% and dips lined up."""
+    """Is a searched signal the catalogued one? Period within 1% and dips lined up.
+
+    Some catalogues give no time of eclipse. Then the period has to agree within 0.5%.
+    """
+    if not np.isfinite(row["t0_btjd"]):
+        return match_period(signal.period_d, row["period_d"], 0.005)
     alias = match_period(signal.period_d, row["period_d"])
     if alias is None:
         return None
@@ -64,20 +69,33 @@ def _same_dip(signal, row) -> str | None:
     return alias if offset < max(row["dur_d"], 0.1) + drift else None
 
 
-def process_star(rows: list[dict], allow_local: bool = False, max_signals: int = 3) -> list[dict]:
-    """Every labelled signal of one star. Failures come back as rows with a reason."""
+def fetch_rows(rows: list[dict], allow_local: bool = False):
+    """(light curve, None), or (None, the rows with the reason it could not be read)."""
     first = rows[0]
     try:
-        lc = fetch_key(first["tic"], first["sector"], first["key"], allow_local)
+        return fetch_key(first["tic"], first["sector"], first["key"], allow_local), None
+    except (OSError, ValueError) as err:
+        return None, [{**r, "error": str(err)} for r in rows]
+
+
+def process_star(rows: list[dict], allow_local: bool = False, max_signals: int = 3) -> list[dict]:
+    """Every labelled signal of one star. Failures come back as rows with a reason."""
+    lc, failed = fetch_rows(rows, allow_local)
+    return failed or examples_of(lc, rows, max_signals)
+
+
+def examples_of(lc: dict, rows: list[dict], max_signals: int = 3) -> list[dict]:
+    """Search one light curve and turn each labelled signal into an example."""
+    try:
         time, flux = clean(lc["time"], lc["pdcsap_flux"])
         flat = detrend(time, flux, 0.25)  # wide window: the duration is not known yet
-        if first["source"] == "quiet_star":
+        if rows[0]["source"] == "quiet_star":
             # Take the strongest peak whatever its SDE: the model must learn what noise is.
             signal, _ = search_once(time, flat)
             signals = [signal] if signal else []
         else:
             signals, _ = search(time, flat, max_signals=max_signals)
-    except (OSError, ValueError) as err:
+    except ValueError as err:
         return [{**r, "error": str(err)} for r in rows]
 
     out = []
@@ -95,6 +113,9 @@ def process_star(rows: list[dict], allow_local: bool = False, max_signals: int =
         elif row["source"] == "quiet_star":
             out.append({**row, "error": "no peak"})
             continue
+        elif row.get("must_find"):
+            out.append({**row, "error": "our search did not find it"})
+            continue
         else:
             row.update(used_period_d=row["period_d"], used_t0_btjd=row["t0_btjd"],
                        used_dur_d=row["dur_d"])
@@ -108,12 +129,13 @@ def process_star(rows: list[dict], allow_local: bool = False, max_signals: int =
     return out
 
 
-def build(labels: pd.DataFrame, workers: int = 4, allow_local: bool = False, progress=print):
+def build(labels: pd.DataFrame, workers: int = 4, allow_local: bool = False, progress=print,
+          process=process_star, names=(EXAMPLES, TABLE, "failed.csv")):
     """Process every star in parallel and save the arrays and the table."""
-    stars = [g.to_dict("records") for _, g in labels.groupby("tic")]
+    stars = [g.to_dict("records") for _, g in labels.groupby(["tic", "sector"])]
     done = []
     with ProcessPoolExecutor(workers) as pool:
-        jobs = [pool.submit(process_star, s, allow_local) for s in stars]
+        jobs = [pool.submit(process, s, allow_local) for s in stars]
         for i, job in enumerate(as_completed(jobs), 1):
             done += job.result()
             if i % 50 == 0 or i == len(jobs):
@@ -125,12 +147,12 @@ def build(labels: pd.DataFrame, workers: int = 4, allow_local: bool = False, pro
     arrays = {f"view_{v}": np.stack([r["views"][v] for r in good]) for v in VIEWS}
     arrays["scalars"] = np.stack([r["scalars"] for r in good])
     EXAMPLE_DIR.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(EXAMPLE_DIR / EXAMPLES, scalar_names=np.array(SCALARS), **arrays)
+    np.savez_compressed(EXAMPLE_DIR / names[0], scalar_names=np.array(SCALARS), **arrays)
     drop = ("views", "scalars", "key")
     table = pd.DataFrame([{k: v for k, v in r.items() if k not in drop} for r in good])
-    table.to_csv(EXAMPLE_DIR / TABLE, index=False)
+    table.to_csv(EXAMPLE_DIR / names[1], index=False)
     failed = pd.DataFrame([{k: v for k, v in r.items() if k not in drop} for r in done if r["error"]])
-    failed.to_csv(EXAMPLE_DIR / "failed.csv", index=False)
+    failed.to_csv(EXAMPLE_DIR / names[2], index=False)
     return table, failed
 
 
@@ -186,13 +208,16 @@ def save_splits(splits: dict) -> None:
     (EXAMPLE_DIR / SPLITS).write_text(json.dumps(splits, indent=1) + "\n")
 
 
+def load_arrays(name: str):
+    with np.load(EXAMPLE_DIR / name) as f:
+        if tuple(f["scalar_names"]) != SCALARS:
+            raise ValueError(f"{name} was built with different scalars. Build it again.")
+        return {v: f[f"view_{v}"] for v in VIEWS}, f["scalars"]
+
+
 def load_examples():
     """(views, scalars, table, splits). Row i is the same signal in all of them."""
-    with np.load(EXAMPLE_DIR / EXAMPLES) as f:
-        views = {v: f[f"view_{v}"] for v in VIEWS}
-        scalars = f["scalars"]
-        if tuple(f["scalar_names"]) != SCALARS:
-            raise ValueError("examples.npz was built with different scalars. Build it again.")
+    views, scalars = load_arrays(EXAMPLES)
     table = pd.read_csv(EXAMPLE_DIR / TABLE)
     return views, scalars, table, json.loads((EXAMPLE_DIR / SPLITS).read_text())
 

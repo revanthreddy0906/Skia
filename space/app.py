@@ -14,7 +14,7 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-REVISION = "3807e53e5d49d645353f033eccbc23444e0a798d"
+REVISION = "5063f44d4c677346fb624cc1efdd30b651578795"
 SOURCE = f"https://codeload.github.com/revanthreddy0906/skia/tar.gz/{REVISION}"
 
 home = Path("/tmp/skia")
@@ -57,6 +57,7 @@ class SharedGPU:
     """The ensemble on the shared GPU, or on the CPU when no GPU is free. Same numbers."""
 
     arch, models = on_cpu.arch, on_cpu.models
+    on_cpu = on_cpu  # explanations ask thousands of small questions, which would waste GPU quota
 
     def predict(self, views, scalars):
         try:

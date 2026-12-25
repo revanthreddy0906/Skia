@@ -12,8 +12,11 @@ from .transit_fit import transit_model
 from .views import EARTH_RADII_PER_SUN
 
 
-def inject(lc: dict, radius_earth: float, period_d: float, rng) -> dict | None:
-    """Put one planet into a light curve. None if the star's radius is unknown."""
+def inject(lc: dict, radius_earth: float, period_d: float, rng, details: bool = False):
+    """Put one planet into a light curve. None if the star's radius is unknown.
+
+    With `details`, returns (light curve, mid-transit time, duration in days).
+    """
     star = lc.get("radius", np.nan)
     if not np.isfinite(star) or star <= 0:
         return None
@@ -24,9 +27,14 @@ def inject(lc: dict, radius_earth: float, period_d: float, rng) -> dict | None:
         return None
     rp = radius_earth / (star * EARTH_RADII_PER_SUN)
     t0 = lc["time"][0] + rng.uniform(0, period_d)
-    theta = (t0, period_d, rp, a, rng.uniform(0, 0.7), 0.3, 0.3)
+    impact = rng.uniform(0, 0.7)
+    theta = (t0, period_d, rp, a, impact, 0.3, 0.3)
     dimming = transit_model(theta, np.asarray(lc["time"], "float64"), 2 / 1440)
-    return {**lc, "pdcsap_flux": lc["pdcsap_flux"] * dimming}
+    planet = {**lc, "pdcsap_flux": lc["pdcsap_flux"] * dimming}
+    if not details:
+        return planet
+    crossing = np.sqrt((1 + rp) ** 2 - impact**2) / a
+    return planet, float(t0), float(period_d / np.pi * np.arcsin(min(crossing, 1.0)))
 
 
 def recovered(lc: dict, period_d: float) -> dict:

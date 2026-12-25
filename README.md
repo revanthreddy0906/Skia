@@ -17,8 +17,10 @@ reads `models/skia.pt`. Without that file it falls back to fixed rules and shows
 3. **Search** with Transit Least Squares. Sharpen the period, fix half and double periods, repeat.
 4. **Describe** each signal as six views (whole orbit, dip, half an orbit later, odd dips, even
    dips, centroid) and 19 numbers.
-5. **Classify** with an ensemble of small networks, with calibrated probabilities.
-6. **Fit** transits with batman and emcee: period, depth and duration with 68% ranges.
+5. **Classify** with an ensemble of small networks, with calibrated probabilities. Below 84%
+   confidence the app says "not sure" and shows which way it leans.
+6. **Explain** the answer: what counted for and against it, and which part of the curve mattered.
+7. **Fit** transits with batman and emcee: period, depth and duration with 68% ranges.
 
 ## Run the app
 
@@ -43,11 +45,13 @@ Your Mac only sends the notebooks and receives a few MB back.
 ```bash
 uv run kaggle auth login                                   # once
 uv run python scripts/kaggle_run.py build --user YOU       # dataset, CPU
-uv run python scripts/kaggle_run.py train --user YOU       # models, GPU, after build finishes
+uv run python scripts/kaggle_run.py more --user YOU        # extra training data, CPU (needed by train)
+uv run python scripts/kaggle_run.py train --user YOU       # models, GPU, after both finish
 uv run python scripts/kaggle_run.py fetch --user YOU       # model and scores into models/
 ```
 
-The first two start running on Kaggle at once. Both clone the `main` branch, so push first.
+The first three start running on Kaggle at once and clone the `main` branch, so push first.
+`train --first-data-only` skips the extra data. `fetch` replaces the app's model, so compare first.
 Never commit a Kaggle token: `kaggle.json` and `.env` are ignored by git.
 
 ## Results
@@ -74,6 +78,90 @@ and 55 were held out completely. Brackets are 95% ranges from resampling stars.
   which hold no planets, 7% give a false alarm.
 - **Without the centroid or the secondary-eclipse view** the test score falls by 0.02 to 0.03, which
   is within the uncertainty.
+
+## Did more training data help? No
+
+We added 4,221 real examples and 739 made-up planets to the 1,709 training signals, then trained
+every model again. The validation, test and unseen-sector stars were exactly the same as before.
+Each row compares a model with the same recipe trained on the first dataset alone, in the same run.
+
+| Model | Macro F1, test | Macro F1, unseen sectors | Change on both together (95% range) |
+|---|---|---|---|
+| CNN, pretrained, first data | 0.86 | 0.76 | |
+| + real examples | 0.85 | 0.77 | -0.004 (-0.031 to +0.025) |
+| + real examples and hidden planets | 0.85 | 0.77 | -0.003 (-0.030 to +0.023) |
+
+- **The app keeps its first model.** Against that exact model (0.87 and 0.79), the best new one
+  changes macro F1 by -0.017 (-0.045 to +0.010). It also calls 22% of the unexplained false
+  positives transits, where the app's model calls 12%.
+- **Shallow transits did not improve:** 11 of 24 found in the unseen sectors, against 10 before.
+- **Rerunning the same recipe moved the scores by 0.01 to 0.03,** so gaps that small mean nothing here.
+- Blends for training went from 182 to 1,064. The new ones are stars 6 to 63 arcsec from a known
+  eclipsing binary whose period our search finds in their light curve. The centroid was not used.
+
+Full numbers are in `models/more-data/`. To repeat it, run `kaggle_run.py more`, then `train`.
+
+## When it says "not sure"
+
+The app names a cause only when its highest probability is 84% or more. That is the lowest level at
+which the answers given to **validation** stars are right at least 95% of the time. The other two
+columns had no part in choosing it. Brackets are 95% ranges from resampling stars.
+
+| | Validation, 363 | Test, 361 | Unseen sectors, 205 |
+|---|---|---|---|
+| Right if every signal gets a label | 87% | 88% | 83% |
+| Says "not sure" | 25% | 29% | 25% |
+| Right when it names a cause | 95% (93 to 97) | 95% (93 to 98) | 89% (84 to 93) |
+| Best guess right when not sure | 62% (53 to 72) | 70% (62 to 79) | 65% (52 to 78) |
+
+- **On test stars, confidence can be taken at its word:** answers given 80 to 90% are right 85% of
+  the time, and those above 95% are right 99% of the time.
+- **In unseen sectors it is too confident between 80% and 95%:** it says about 90% and is right 62%
+  of the time (45 signals). Above 95% it is right 98% of the time.
+- **Part of that gap is planets the search never found.** Of the 17 confident mistakes there, 7 are
+  planets called "other", and for 5 of them our search had missed the dip. In the app those stars
+  show no such signal at all.
+- **Unexplained false positives** called transits with confidence: 3%, down from 12%.
+- **Even some easy planets get "not sure".** WASP-121 b in sector 7 scores 68% transit, 27% eclipse.
+- The line was measured on single sectors, with this model. `models/confidence.json` holds it, and
+  the app ignores that file if it belongs to another model.
+
+Training writes the file. After swapping a model in by hand, run
+`uv run python scripts/check_confidence.py`. It needs only `predictions.csv` and takes seconds.
+
+## Why it decided
+
+The app shows two things for every signal, both measured by changing the model's inputs and asking
+it again (Shapley values, in `src/skia/explain.py`):
+
+- **What counted.** Seven kinds of evidence cover every input exactly once. Each is swapped for that
+  of 40 real training signals, ten per class, in all 128 combinations. The bars add up exactly to
+  how far this signal's log-odds sit from the average with everything swapped.
+- **Where on the curve.** The folded curve is cut into stretches a third of a dip long, and they are
+  flattened in 32 random orders. The measured numbers stay as they are.
+
+Do they reflect the model? Checked on 116 signals from test stars and unseen sectors:
+
+| Change to the input | Average probability of the chosen class |
+|---|---|
+| None | 87% |
+| Flatten the marked stretches (four on average) | 57% |
+| Flatten as many random stretches | 85% |
+| Flatten everything except the marked stretches | 82% |
+| Flatten everything except as many random stretches | 59% |
+
+- **Planted causes are named.** In 23 real transits a second eclipse, unequal dips or a
+  moving centre of light was added. The matching evidence moved most in 23, 20 and 23 of them.
+- **It depends on what the network learned.** Networks with random weights give unrelated
+  highlights (correlation 0.0). A second run with other random orders agrees (0.95).
+- **Eclipses are decided by the numbers more than by the picture.** Flattening every curve
+  only lowers their score from 94% to 88%. The app says so when that happens.
+- **A planted centroid shift of 2 pixels usually made the model say eclipse, not blend** (18 of 23).
+  The explanation shows this faithfully. It is a weakness of the model.
+
+An explanation says what the model used, not whether it is right. Flattened curves are also unlike
+anything seen in training, so read the percentages as a guide. `scripts/check_explanations.py`
+repeats the check in the table on the full dataset.
 
 ## Choices worth defending
 
@@ -114,8 +202,11 @@ src/skia/centroid.py     which star dimmed: centroids and difference image
 src/skia/views.py        one signal -> network inputs (shared by training and the app)
 src/skia/vetting.py      rule-based checks
 src/skia/dataset.py      build examples in parallel, freeze the splits
+src/skia/extra.py        more training examples, kept away from the test stars
 src/skia/model.py        multi-view CNN, and the transformer experiment
 src/skia/train.py        Kepler pretraining, fine-tuning, ensemble, calibration
+src/skia/explain.py      what drove each answer
+src/skia/confidence.py   when to say "not sure"
 src/skia/baseline.py     boosted trees on the numbers only
 src/skia/evaluate.py     per-class scores, intervals, calibration, figures
 src/skia/transit_fit.py  batman + emcee
@@ -134,5 +225,6 @@ Tests: `uv sync --all-extras && uv run pytest`
 - Light curves: TESS mission, from MAST.
 - Eclipsing binaries: Prša et al. 2022, [doi:10.17909/t9-9gm4-fx30](https://dx.doi.org/10.17909/t9-9gm4-fx30), CC BY 4.0.
 - Kepler pretraining set: [bingbangboom/exoplanet-transit-detection](https://huggingface.co/datasets/bingbangboom/exoplanet-transit-detection), CC BY 4.0.
+- Known variable stars: AAVSO VSX, through [juliensimon/aavso-vsx-variable-stars](https://huggingface.co/datasets/juliensimon/aavso-vsx-variable-stars). It includes Gaia DR3 binaries (ESA/Gaia/DPAC).
 - Search: Hippke & Heller 2019 (TLS). Detrending: Hippke et al. 2019 (wotan).
 - Bundled in the app: uPlot (MIT), Familjen Grotesk and Atkinson Hyperlegible Next (OFL).
