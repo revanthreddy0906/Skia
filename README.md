@@ -17,7 +17,8 @@ reads `models/skia.pt`. Without that file it falls back to fixed rules and shows
 3. **Search** with Transit Least Squares. Sharpen the period, fix half and double periods, repeat.
 4. **Describe** each signal as six views (whole orbit, dip, half an orbit later, odd dips, even
    dips, centroid) and 19 numbers.
-5. **Classify** with an ensemble of small networks, with calibrated probabilities.
+5. **Classify** with an ensemble of small networks, with calibrated probabilities. Below 84%
+   confidence the app says "not sure" and shows which way it leans.
 6. **Explain** the answer: what counted for and against it, and which part of the curve mattered.
 7. **Fit** transits with batman and emcee: period, depth and duration with 68% ranges.
 
@@ -100,6 +101,34 @@ Each row compares a model with the same recipe trained on the first dataset alon
 
 Full numbers are in `models/more-data/`. To repeat it, run `kaggle_run.py more`, then `train`.
 
+## When it says "not sure"
+
+The app names a cause only when its highest probability is 84% or more. That is the lowest level at
+which the answers given to **validation** stars are right at least 95% of the time. The other two
+columns had no part in choosing it. Brackets are 95% ranges from resampling stars.
+
+| | Validation, 363 | Test, 361 | Unseen sectors, 205 |
+|---|---|---|---|
+| Right if every signal gets a label | 87% | 88% | 83% |
+| Says "not sure" | 25% | 29% | 25% |
+| Right when it names a cause | 95% (93 to 97) | 95% (93 to 98) | 89% (84 to 93) |
+| Best guess right when not sure | 62% (53 to 72) | 70% (62 to 79) | 65% (52 to 78) |
+
+- **On test stars, confidence can be taken at its word:** answers given 80 to 90% are right 85% of
+  the time, and those above 95% are right 99% of the time.
+- **In unseen sectors it is too confident between 80% and 95%:** it says about 90% and is right 62%
+  of the time (45 signals). Above 95% it is right 98% of the time.
+- **Part of that gap is planets the search never found.** Of the 17 confident mistakes there, 7 are
+  planets called "other", and for 5 of them our search had missed the dip. In the app those stars
+  show no such signal at all.
+- **Unexplained false positives** called transits with confidence: 3%, down from 12%.
+- **Even some easy planets get "not sure".** WASP-121 b in sector 7 scores 68% transit, 27% eclipse.
+- The line was measured on single sectors, with this model. `models/confidence.json` holds it, and
+  the app ignores that file if it belongs to another model.
+
+Training writes the file. After swapping a model in by hand, run
+`uv run python scripts/check_confidence.py`. It needs only `predictions.csv` and takes seconds.
+
 ## Why it decided
 
 The app shows two things for every signal, both measured by changing the model's inputs and asking
@@ -173,6 +202,7 @@ src/skia/extra.py        more training examples, kept away from the test stars
 src/skia/model.py        multi-view CNN, and the transformer experiment
 src/skia/train.py        Kepler pretraining, fine-tuning, ensemble, calibration
 src/skia/explain.py      what drove each answer
+src/skia/confidence.py   when to say "not sure"
 src/skia/baseline.py     boosted trees on the numbers only
 src/skia/evaluate.py     per-class scores, intervals, calibration, figures
 src/skia/transit_fit.py  batman + emcee

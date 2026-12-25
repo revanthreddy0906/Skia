@@ -9,7 +9,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import explain, vetting
+from . import confidence, explain, vetting
 from .centroid import difference_image
 from .config import CLASSES, MIN_SDE, MIN_SNR, MODEL_DIR
 from .preprocess import bin_time, clean, detrend, fold
@@ -54,6 +54,20 @@ def classify(example: dict) -> dict:
         "probabilities": dict(zip(CLASSES, _numbers(probs[0], 4))),
         "spread": dict(zip(CLASSES, _numbers(spread[0], 4))), "rules": rules,
     }
+
+
+@lru_cache(maxsize=1)
+def sure_from() -> float | None:
+    """The confidence an answer needs, or None when it was never measured for this model."""
+    measured = confidence.load(MODEL_DIR / MODEL_FILE)
+    return measured and measured["threshold"]
+
+
+def is_sure(classification: dict) -> bool | None:
+    """Whether the model may name a class. None: no probabilities, or no threshold to use."""
+    if not classification["probabilities"] or sure_from() is None:
+        return None
+    return max(classification["probabilities"].values()) >= sure_from()
 
 
 def why(example: dict, signal) -> dict | None:
@@ -114,6 +128,8 @@ def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=la
             "planet_radius_earth": _number(10 ** example["named"]["log_radius"], 3),
             "folded": _folded(example, signal), "why": why(example, signal), "fit": None, "fit_error": None, "pixels": None,
         }
+        # Last, so that it judges the probabilities the page shows.
+        entry["classification"]["sure"] = is_sure(entry["classification"])
         if fit and entry["classification"]["class"] == "transit":
             progress(f"Fitting a transit model to signal {i}")
             try:
@@ -140,7 +156,7 @@ def analyze(lc: dict, *, max_signals=3, fit=True, fetch_pixels=None, progress=la
         "star": {k: _number(lc.get(k), 4) for k in ("tmag", "teff", "logg", "radius", "ra", "dec")}
         | {"tic": lc.get("tic"), "sector": lc.get("sector")},
         "signals": results, "min_sde": MIN_SDE, "min_snr": MIN_SNR,
-        "model": None if model is None else {"arch": model.arch, "networks": len(model.models)},
+        "model": None if model is None else {"arch": model.arch, "networks": len(model.models), "sure_from": sure_from()},
         "light_curve": {
             "time": _numbers(t10, 4), "flux": _numbers(f10), "trend": _numbers(trend10),
             "flat": _numbers(flat10), "momentum_dumps": _numbers(np.unique(np.round(lc["momentum_dumps"], 2)), 2),
