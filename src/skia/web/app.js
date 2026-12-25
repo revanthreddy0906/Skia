@@ -511,6 +511,46 @@ async function results() {
   }
 }
 
+/* ---------- Unconfirmed candidates ---------- */
+const SIZES = [["all", "Any size", 0, Infinity], ["small", "Up to 2 Earths", 0, 2], ["middle", "2 to 6 Earths", 2, 6], ["large", "Over 6 Earths", 6, Infinity]];
+const PER_PAGE = 50;
+async function candidates() {
+  const mine = ticket;
+  main.innerHTML = `<div class="page"><p class="soft" role="status">Loading candidates</p></div>`;
+  let check, rows;
+  try { ({ check, rows } = await api("/api/candidates")); }
+  catch (err) { if (mine === ticket) showError(err); return; }
+  if (mine !== ticket) return;
+  if (!check) { main.innerHTML = `<div class="page"><h1>Unconfirmed candidates</h1><p>No ranking has been made yet. Run scripts/rank_candidates.py to make one.</p></div>`; return; }
+  const pct = (v) => v == null ? "–" : (100 * v).toFixed(0) + "%", c = check.candidates, line = check.top.at_least;
+  main.innerHTML = `<div class="page">
+    <header><h1>Unconfirmed candidates</h1>
+      <p>TESS has flagged these stars, but nobody has settled yet whether a planet causes the dips. Skia searched each star itself and ranked what it found by how much it looks like a planet. A high place means worth a closer look. None of these is a discovery.</p></header>
+    <section class="stack"><h2>The list</h2>
+      <div class="row"><label class="field"><span>Planet width, if it is one</span><select id="size">${SIZES.map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
+        <p class="soft" id="count" role="status"></p></div>
+      <div class="scroll"><table><thead><tr><th class="num">Place</th><th>Candidate</th><th class="num">Transit score</th><th class="num">Period (days)</th><th class="num">Width (Earths)</th><th class="num">Dips seen</th><th>Failed checks</th></tr></thead><tbody id="rows"></tbody></table></div>
+      <p><button type="button" class="link" id="more">Show ${PER_PAGE} more</button></p></section>
+    <section class="stack"><h2>Can the ranking be trusted?</h2>
+      <p>Skia ranked ${check.signals} signals that are already settled and that it never trained on. ${pct(check.top.planet_share.share)} of those scoring ${pct(line)} or more were real planets (95% range ${pct(check.top.planet_share.low)} to ${pct(check.top.planet_share.high)}).</p>
+      <div class="scroll"><table><thead><tr><th>Transit score</th><th>Really planets</th><th class="num">Share</th><th class="num">Settled signals</th></tr></thead><tbody>
+        ${Object.entries(check.planet_share_by_score).map(([k, v]) => { const [a, b] = k.split(" to "); return `<tr><th>${pct(+a)} to ${pct(+b)}</th><td class="track" style="width:45%"><span class="fill" style="width:${(100 * (v.share ?? 0)).toFixed(1)}%;background:${css("--transit")};height:16px"></span></td><td class="num">${pct(v.share)}</td><td class="num">${v.count}</td></tr>`; }).join("")}</tbody></table></div>
+      <p>${c.already_published} candidates have been published as planets since, although the list still calls them candidates. Skia, which had not seen them, gives ${pct(c.published_in_top.share)} of them a score of ${pct(line)} or more, against ${pct(c.rest_in_top.share)} of the open ones. They are left out of the list above.</p>
+      <p class="note">Expect fewer planets in the open list than among settled signals: the easy cases get settled first. Candidates that follow-up notes call a binary or a neighbouring star are left out too (${c.noted_as_binary_or_neighbour}).</p></section></div>`;
+  const size = main.querySelector("#size"), more = main.querySelector("#more");
+  let shown = PER_PAGE;
+  const draw = () => {
+    const [, , low, high] = SIZES.find(([k]) => k === size.value);
+    const fit = size.value === "all" ? rows : rows.filter((x) => x.radius_earth != null && x.radius_earth > low && x.radius_earth <= high);
+    main.querySelector("#count").textContent = `${fit.length} candidates, ${fit.filter((x) => x.score >= line).length} of them scoring ${pct(line)} or more`;
+    main.querySelector("#rows").innerHTML = fit.slice(0, shown).map((x) => `<tr><td class="num">${x.rank}</td><th><a href="#/star/${x.tic}/${x.n_sectors > 1 ? "all" : x.sectors}">${esc(x.signal)}</a><br><span class="soft num">TIC ${x.tic}</span></th><td class="num">${pct(x.score)}</td><td class="num">${fixed(x.period_d, 4)}</td><td class="num">${fmt(x.radius_earth, 2)}</td><td class="num">${x.n_dips}</td><td>${esc(x.failed_checks || "none")}</td></tr>`).join("");
+    more.hidden = shown >= fit.length;
+  };
+  size.addEventListener("change", () => { shown = PER_PAGE; draw(); });
+  more.addEventListener("click", () => { shown += PER_PAGE; draw(); });
+  draw();
+}
+
 /* ---------- Start ---------- */
 
 let HERO = [], SANDBOX = {};
@@ -523,6 +563,7 @@ function route() {
   });
   if (path[0] === "star" && /^\d+$/.test(path[1]) && /^(\d+|all)$/.test(path[2])) star(path[1], path[2]);
   else if (path[0] === "sandbox") sandbox();
+  else if (path[0] === "candidates") candidates();
   else if (path[0] === "results") results();
   else home();
   scrollTo(0, 0);

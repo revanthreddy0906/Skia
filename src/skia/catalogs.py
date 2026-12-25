@@ -25,6 +25,11 @@ TOI_URL = (
     "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query="
     "select+tid,toi,tfopwg_disp,pl_orbper,pl_tranmid,pl_trandurh,pl_trandep,st_tmag+from+toi"
 )
+# Every published planet. A TOI can stay "PC" for a long time after its planet is confirmed.
+PLANETS_URL = (
+    "https://exoplanetarchive.ipac.caltech.edu/TAP/sync?format=csv&query="
+    "select+pl_name,tic_id,pl_orbper,disc_year+from+pscomppars"
+)
 EB_URL = (
     "https://archive.stsci.edu/hlsps/tess-ebs/"
     "hlsp_tess-ebs_tess_lcf-ffi_s0001-s0026_tess_v1.0_cat.csv"
@@ -52,6 +57,13 @@ def load_toi() -> pd.DataFrame:
     tfopwg_disp: CP/KP planet, FP/FA not a planet, PC/APC undecided.
     """
     return _cached_csv(TOI_URL, "toi.csv")
+
+
+def load_planets() -> pd.DataFrame:
+    """Confirmed planets: name, tic, period in days, discovery year."""
+    df = _cached_csv(PLANETS_URL, "planets.csv").dropna(subset=["tic_id", "pl_orbper"])
+    return pd.DataFrame({"name": df["pl_name"], "tic": df["tic_id"].str.removeprefix("TIC ").astype("int64"),
+                         "period_d": df["pl_orbper"], "year": df["disc_year"]})
 
 
 def load_ebs() -> pd.DataFrame:
