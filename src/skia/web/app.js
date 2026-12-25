@@ -15,6 +15,12 @@ const KNOWN = [
   { tic: 97700520, sector: 33, name: "TIC 97700520", text: "A former planet candidate, since ruled out by follow-up." },
 ];
 
+const EVIDENCE = {
+  dip: "Shape of the dip", size: "Depth, length and period", orbit: "Light over the whole orbit",
+  secondary: "Half an orbit later", odd_even: "Odd against even dips",
+  position: "Where the light went missing", star: "The star itself",
+};
+
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (v, digits = 3) => v == null || !isFinite(v) ? "unknown" : Number(v).toLocaleString("en", { maximumSignificantDigits: digits });
@@ -93,8 +99,9 @@ function starScene({ rp, b = 0, teff, size = 320, height = 250, label }) {
 
 /* ---------- Charts ---------- */
 
-/** One chart. `series`: {data, colour, width|points, name}. x and y are plain arrays. */
-function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, marks = [], hline, read, onHover }) {
+/** One chart. `series`: {data, colour, width|points, name}. x and y are plain arrays.
+    `bands()` gives the shaded stretches, {from, to, push, key}, and is asked again on each redraw. */
+function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, marks = [], hline, read, onHover, bands }) {
   const ink = css("--soft"), grid = css("--sky");
   const axis = { stroke: ink, font: "13px Atkinson, sans-serif", labelFont: "13px Atkinson, sans-serif", labelSize: 22,
     grid: { stroke: grid, width: 1 }, ticks: { stroke: css("--line"), size: 5, width: 1 } };
@@ -109,6 +116,7 @@ function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, ma
       points: { show: !!s.points, size: s.points || 0, fill: s.colour, width: 0 },
     }))],
     hooks: {
+      drawClear: [(u) => bands && drawBands(u, bands())],
       setSelect: [(u) => { u._zoomed = u.select.width > 0; }],
       draw: [(u) => {
         const { ctx, bbox } = u;
@@ -139,7 +147,40 @@ function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, ma
   const watch = new ResizeObserver(() => el.clientWidth && plot.setSize({ width: el.clientWidth, height }));
   watch.observe(el);
   charts.push(() => { watch.disconnect(); plot.destroy(); });
+  return plot;
 }
+
+/** Shade stretches of a chart, stronger where they mattered more. Key ones get a line on top. */
+function drawBands(u, bands) {
+  const { ctx, bbox } = u, dpr = devicePixelRatio, right = bbox.left + bbox.width;
+  ctx.save();
+  for (const b of bands) {
+    if (Math.abs(b.push) < 0.04) continue;
+    // Whole pixels, so that neighbours meet without a seam.
+    const from = Math.max(Math.round(u.valToPos(b.from, "x", true)), bbox.left), to = Math.min(Math.round(u.valToPos(b.to, "x", true)), right);
+    if (to < from) continue;
+    const wide = Math.max(to - from, dpr);
+    ctx.fillStyle = css(b.push > 0 ? "--for" : "--against");
+    ctx.globalAlpha = 0.55 * Math.min(Math.abs(b.push), 1);
+    ctx.fillRect(from, bbox.top, wide, bbox.height);
+    if (b.key) { ctx.globalAlpha = 1; ctx.fillRect(from, bbox.top, wide, 4 * dpr); }
+  }
+  ctx.restore();
+}
+
+/** What drove the answer, as bands for a chart whose zero is `shift` hours after the dip.
+    Every chart uses one scale, so equal colour means equal weight. Weak pushes stay pale. */
+function pushes(s, kind, shift = 0) {
+  const why = s.why;
+  if (!why) return [];
+  const all = [...why.stretches.brightness, ...why.stretches.position], orbit = s.ephemeris.period_d * 24;
+  const most = Math.max(0.5, ...all.map((b) => Math.abs(b.push)));
+  return why.stretches[kind].flatMap((b) => [-1, 0, 1].map((turn) => {
+    const middle = b.hours - shift + turn * orbit;
+    return { from: middle - b.length / 2, to: middle + b.length / 2, push: b.push / most, key: b.key };
+  }));
+}
+const BAND_KEY = `<span><i class="band for"></i>Pushed towards the answer</span><span><i class="band against"></i>Pushed against it</span>`;
 function clearCharts() { charts.forEach((f) => f()); charts = []; }
 
 /** Break lines where nothing was recorded for half a day or more. */
@@ -291,7 +332,7 @@ function result(r, title, addPixels, extra = "") {
     <section class="stack"><h2>The whole light curve</h2>
       <div class="panel"><h3>As recorded</h3><div class="chart" id="raw"></div><p class="readout"></p>
         <div class="legend"><span><i style="background:${css("--ink")}"></i>Brightness</span><span><i style="background:${css("--eclipse")}"></i>Slow trend, removed before searching</span>${r.light_curve.momentum_dumps.length ? "<span>Ticks at the bottom: thruster firings, which can fake a dip</span>" : ""}</div></div>
-      <div class="panel"><h3>With the slow trend removed</h3><div class="chart" id="flat"></div><p class="readout"></p></div>
+      <div class="panel"><h3>With the slow trend removed</h3><div class="chart" id="flat"></div><p class="readout"></p>${usable.some((x) => x.why) ? `<p class="note">Purple marks the moments that pushed hardest towards this signal's class.</p>` : ""}</div>
       <div class="panel"><h3>How well each period explains the dips</h3><div class="chart" id="power"></div><p class="readout"></p>
         <p class="note">The dashed line is the detection threshold, SDE ${r.min_sde}. In pure random noise, about one star in a hundred would pass it.</p></div>
       <p class="row"><button class="link" id="save" type="button">Download these results (JSON)</button>${addPixels && usable.length && !usable[0].pixels ? `<button class="link" id="px" type="button">Check the pixels too (50 MB download on the server)</button>` : ""}</p>
@@ -301,7 +342,15 @@ function result(r, title, addPixels, extra = "") {
   chart(main.querySelector("#raw"), { x: lc.time, marks: lc.momentum_dumps, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
     series: [{ data: dimming(lc.flux), colour: css("--ink"), points: 2.5 }, { data: dimming(lc.trend), colour: css("--eclipse"), width: 2 }],
     read: (i) => lc.flux[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flux[i] - 1) * 100, 3)}%, trend ${fixed((lc.trend[i] - 1) * 100, 3)}%` });
-  chart(main.querySelector("#flat"), { x: lc.time, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
+  let shown = null;                   // the signal whose reasons are shaded on the light curve
+  const reasons = () => {
+    if (!shown?.why) return [];
+    const { t0_btjd: t0, period_d: p } = shown.ephemeris, first = lc.time[0], last = lc.time.at(-1), out = [];
+    const key = pushes(shown, "brightness").filter((b) => b.key && Math.abs(b.from + b.to) <= p * 24);
+    for (let n = Math.floor((first - t0) / p); t0 + n * p <= last + p; n++) for (const b of key) out.push({ ...b, from: t0 + n * p + b.from / 24, to: t0 + n * p + b.to / 24 });
+    return out;
+  };
+  const whole = chart(main.querySelector("#flat"), { x: lc.time, bands: reasons, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
     series: [{ data: dimming(lc.flat), colour: css("--ink"), points: 2.5 }],
     read: (i) => lc.flat[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flat[i] - 1) * 100, 3)}%` });
   const pg = r.periodogram;
@@ -321,6 +370,7 @@ function result(r, title, addPixels, extra = "") {
   const show = (i) => {
     own.forEach((f) => f()); charts = [];
     if (usable[i]) signal(main.querySelector("#signal"), usable[i], r);
+    shown = usable[i]; whole.redraw(false);
     own = charts; charts = [...shared, ...own];
   };
   show(0);
@@ -345,7 +395,7 @@ function signal(el, s, r) {
       <div class="shadow"><h2>${planetLike ? "The shadow, to scale" : "If it were one dark body"}</h2>${scene.svg}
         <p class="note">${s.planet_radius_earth ? `A dip this deep needs a body ${fmt(s.planet_radius_earth, 2)} times Earth's width${planetLike ? "" : ", if it crosses this star"}.` : "The star's size is unknown, so the body's size is too."} Move along the curve to move it.</p></div>
       <div><h2>Every dip, stacked</h2><div class="chart" id="fold"></div><p class="readout"></p>
-        <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Fitted planet model</span>` : ""}</div></div>
+        <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Fitted planet model</span>` : ""}${s.why ? BAND_KEY : ""}</div></div>
     </section>
     <section class="two">
       <div class="stack"><h2>What it looks like</h2>
@@ -359,6 +409,7 @@ function signal(el, s, r) {
         const [cls, word] = k.passed == null ? ["unknown", "Unknown"] : k.passed ? ["pass", "✓ Yes"] : ["fail", "✕ No"];
         return `<li><span class="state ${cls}">${word}</span><span>${esc(k.name)} <span class="soft">(${esc(k.detail)})</span></span></li>`; }).join("")}</ul></div>
     </section>
+    ${s.why ? whySection(s) : ""}
     <section class="stack"><h2>Measurements</h2><div class="scroll"><table><thead><tr><th>Quantity</th><th class="num">Value</th><th class="num">${fit ? "68% range" : ""}</th></tr></thead><tbody>
       ${fit ? `<tr><th>Period</th>${range(fit.period_d, 5, "days")}</tr><tr><th>Length of each dip</th>${range(fit.duration_h, 2, "hours")}</tr>
         <tr><th>Depth</th>${range(fit.depth_ppm, 0, "ppm")}</tr><tr><th>Planet width / star width</th>${range(fit.rp_over_rs, 4, "")}</tr>`
@@ -387,6 +438,7 @@ function signal(el, s, r) {
   if (fit) sets.push({ x: fit.model.hours, y: dimming(fit.model.flux) });
   const m = merge(...sets);
   chart(el.querySelector("#fold"), { x: m.x, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 300,
+    bands: () => pushes(s, "brightness"),
     series: [{ data: m.ys[0], colour: css("--other"), points: 2.5 }, { data: m.ys[1], colour: css("--ink"), width: 2 }, ...(fit ? [{ data: m.ys[2], colour: css("--transit"), width: 2.5 }] : [])],
     read: (i) => `${fixed(m.x[i], 2)} hours from the middle: ${fixed(at(hours, dimming(f.local), m.x[i]), 3)}% on average`,
     onHover: (h) => place(h == null ? 0 : h * speed) });
@@ -396,16 +448,43 @@ function signal(el, s, r) {
   const small = { xLabel: "Hours", yLabel: "Change (%)", height: 190 };
   chart(el.querySelector("#oddeven"), { ...small, x: hours, yRange, series: [{ data: dimming(odd), colour: css("--transit") }, { data: dimming(f.even), colour: css("--eclipse") }],
     read: (i) => `Odd ${fixed((odd[i] - 1) * 100, 3)}%, even ${fixed((f.even[i] - 1) * 100, 3)}%` });
-  chart(el.querySelector("#second"), { ...small, x: hours, yRange, series: [{ data: dimming(f.secondary), colour: css("--ink") }], read: (i) => `${fixed((f.secondary[i] - 1) * 100, 3)}%` });
+  chart(el.querySelector("#second"), { ...small, x: hours, yRange, bands: () => pushes(s, "brightness", e.period_d * 12), series: [{ data: dimming(f.secondary), colour: css("--ink") }], read: (i) => `${fixed((f.secondary[i] - 1) * 100, 3)}%` });
   if (s.centroid.offset_px != null) {
     const span = Math.max(1.5, ...f.centroid_px.flat().map(Math.abs));
-    chart(el.querySelector("#centroid"), { ...small, yLabel: "Pixels", x: hours, yRange: [-span, span], series: [{ data: f.centroid_px[0], colour: css("--transit") }, { data: f.centroid_px[1], colour: css("--eclipse") }],
+    chart(el.querySelector("#centroid"), { ...small, yLabel: "Pixels", x: hours, yRange: [-span, span], bands: () => pushes(s, "position"), series: [{ data: f.centroid_px[0], colour: css("--transit") }, { data: f.centroid_px[1], colour: css("--eclipse") }],
       read: (i) => `Column ${fixed(f.centroid_px[0][i], 2)}, row ${fixed(f.centroid_px[1][i], 2)}` });
   }
+  if (s.why && f.orbit) chart(el.querySelector("#orbit"), { x: f.orbit_hours, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 230,
+    bands: () => pushes(s, "brightness"), series: [{ data: dimming(f.orbit), colour: css("--ink"), width: 1.5 }],
+    read: (i) => `${fixed(f.orbit_hours[i], 1)} hours: ${fixed((f.orbit[i] - 1) * 100, 3)}%` });
   if (s.pixels && !s.pixels.error) {
     drawPixels(el.querySelector("#image"), s.pixels.image, s.pixels, true);
     drawPixels(el.querySelector("#diff"), s.pixels.difference, s.pixels, false);
   }
+}
+
+/** The reasons, in words and bars. Every number was measured by changing the model's inputs. */
+function whySection(s) {
+  const w = s.why, share = (v) => `${(100 * v).toFixed(0)}%`, name = w.class;
+  const kinds = Object.entries(w.evidence ?? {}).sort((a, b) => b[1] - a[1]);
+  const most = Math.max(0.5, ...kinds.map(([, v]) => Math.abs(v)));
+  const [first, second] = kinds, against = kinds.at(-1);
+  const lower = (k) => { const t = EVIDENCE[k]; return t[0].toLowerCase() + t.slice(1); };
+  const lead = !kinds.length || first[1] <= 0 ? "" : `<p>Most in favour of ${name}: <strong>${lower(first[0])}</strong>${second[1] > 0.25 * first[1] ? `, then ${lower(second[0])}` : ""}.${against[1] < -0.1 * first[1] ? ` Against it: ${lower(against[0])}.` : ""}</p>`;
+  // Judge by the measured effect of flattening every curve, not by how the shading looks.
+  const small = Math.abs(w.probability - w.all_flat) < 0.1;
+  const test = small
+    ? `The curves decide little here. With every curve flattened, and only the measured numbers left, Skia still gives ${name} ${share(w.all_flat)}, against ${share(w.probability)} with them.`
+    : `Skia gives ${name} ${share(w.probability)}. Flatten only the stretches marked with a solid line on top, and that becomes ${share(w.without_key)}. Flatten everything except them, and it becomes ${share(w.only_key)}.`;
+  return `<section class="stack"><h2>Why Skia decided this</h2>${lead}
+    <div class="${kinds.length ? "two" : ""}">
+      ${kinds.length ? `<div class="stack"><h3>What counted, for and against</h3><ul class="pushes">${kinds.map(([k, v]) => `<li><span>${EVIDENCE[k]}</span>
+        <span class="lane"><span class="${v < 0 ? "against" : "for"}" style="width:${50 * Math.abs(v) / most}%"></span></span><span class="num">${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(1)}</span></li>`).join("")}</ul>
+        <p class="note">Each kind of evidence is swapped for that of other real signals, to see how far the answer moves. At +0.7 it doubles the odds of ${name}, and at −0.7 it halves them.</p></div>` : ""}
+      <div class="stack"><h3>Where on the curve it looked</h3><div class="panel"><div class="chart" id="orbit"></div><p class="readout"></p><div class="legend">${BAND_KEY}</div></div>
+        <p class="note">${test}</p></div>
+    </div>
+    <p class="note">The same shading is on the other charts. This shows what the model used. It does not show that the model is right.</p></section>`;
 }
 
 function at(xs, ys, x) {

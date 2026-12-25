@@ -18,6 +18,7 @@ from skia.baseline import importance, train_trees, tree_probs
 from skia.config import CLASSES, MODEL_DIR
 from skia.dataset import load_examples, split_mask
 from skia.evaluate import compare, finite, planet_auc, plot_confusion, plot_reliability, score
+from skia.explain import save_background
 from skia.extra import add_extra, masks_without_extra
 from skia.pipeline import MODEL_FILE
 from skia.train import KEPLER_FILE, macro_pr_auc, pretrain, train_ensemble
@@ -121,6 +122,7 @@ def main(args):
     chosen, test = ensembles[best], masks["test"]
     chosen.info |= {"name": best, "holdout_sectors": splits["holdout_sectors"]}
     chosen.save(MODEL_DIR / MODEL_FILE)
+    save_background(views, scalars, y, masks["train"])  # what the app's explanations compare with
     raw = chosen.predict({k: v[test] for k, v in views.items()}, scalars[test], calibrated=False)[0]
     before = score(y[test], raw, tics[test])
     after = results[best]["test"]
