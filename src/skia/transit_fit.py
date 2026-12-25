@@ -78,7 +78,51 @@ def level_each_dip(residual, sigma, event):
     return residual - weight * offset[event]
 
 
-def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=2200, burn=1000, seed=0):
+def moves():
+    """How the chains step. Differential evolution mixes far better than emcee's default here.
+
+    A few full-length jumps carry chains between central and grazing orbits. Do not add emcee's
+    DESnookerMove: in 3.1.6 it gives ranges that are too narrow, even for a plain Gaussian.
+    """
+    import emcee
+
+    return [(emcee.moves.DEMove(), 0.8), (emcee.moves.DEMove(gamma0=1.0), 0.2)]
+
+
+def _spread_start(log_prob, best, centre, low, high, walkers, rng, draws=6000):
+    """Starting points for the chains, spread over every kind of orbit that fits.
+
+    A small planet across the middle of the star and a bigger one near its edge can give almost
+    the same dip. Chains started around the single best fit rarely cross from one to the other,
+    and their ranges are then too narrow. So draw many orbits, weigh each by how well it fits,
+    and pick the starting points by weight.
+    """
+    # Time and period: from the curvature at the best fit. They do not depend on the orbit's shape.
+    cov = np.linalg.pinv(best.jac.T @ best.jac)
+    when = rng.multivariate_normal(centre[:2], 1.5 * cov[:2, :2], draws)
+    wide = np.clip(5 * np.sqrt(cov[3, 3]) / centre[3], 0.03, 0.4)
+    trial = np.column_stack([
+        when,
+        np.exp(rng.uniform(np.log(max(0.6 * centre[2], low[2])), np.log(high[2]), draws)),
+        centre[3] * np.exp(rng.uniform(-wide, wide, draws)),
+        rng.uniform(low[4], high[4], draws), rng.uniform(0, 1, draws), rng.uniform(0, 1, draws)])
+    # Half of the draws keep the best radius for their distance from the centre of the star.
+    trial[::2, 2] = np.clip(centre[2] * np.exp(rng.normal(0, 0.1, len(trial[::2]))), low[2], high[2])
+    trial[0] = centre
+    fit = np.array([log_prob(w) for w in trial])
+    fit -= fit.max()
+    # Flatten the weights until enough different points share them. The burn-in undoes this.
+    power = 1.0
+    while True:
+        weight = np.exp(power * fit)
+        weight /= weight.sum()
+        if 1 / np.sum(weight**2) >= 2 * walkers or power < 1e-6:
+            break
+        power *= 0.8
+    return trial[rng.choice(draws, walkers, replace=False, p=weight)]
+
+
+def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=4000, burn=1000, seed=0):
     """Least squares for a starting point, then MCMC with emcee.
 
     Returns medians and 16th/84th percentiles, the folded model, and `converged`, which is
@@ -151,18 +195,8 @@ def fit_transit(time, flat, period_d, t0, dur_d, *, walkers=28, steps=2200, burn
         centre[3] *= 0.98
         if centre[3] < low[3]:
             raise ValueError("No orbit outside the star fits these dips")
-    spread = np.array([dur_d / 200, dur_d * period_d / span / 200, 0.01 * centre[2] + 1e-5,
-                       0.01 * centre[3], 0.05, 0.1, 0.1])
-    start = np.empty((walkers, len(NAMES)))
-    for i in range(walkers):
-        for shrink in 0.5 ** np.arange(30):
-            start[i] = centre + shrink * spread * rng.normal(size=len(NAMES))
-            start[i, 4:] = np.clip(np.abs(start[i, 4:]), 1e-4, [1.39, 1 - 1e-4, 1 - 1e-4])
-            if np.isfinite(log_prob(start[i])):
-                break
-    # Differential evolution moves mix far better than the default on this banana-shaped fit.
-    moves = [(emcee.moves.DEMove(), 0.8), (emcee.moves.DESnookerMove(), 0.2)]
-    sampler = emcee.EnsembleSampler(walkers, len(NAMES), log_prob, moves=moves)
+    start = _spread_start(log_prob, best, centre, low, high, walkers, rng)
+    sampler = emcee.EnsembleSampler(walkers, len(NAMES), log_prob, moves=moves())
     sampler.random_state = np.random.RandomState(seed).get_state()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

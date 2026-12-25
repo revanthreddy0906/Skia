@@ -66,3 +66,17 @@ def test_chains_move_when_the_best_orbit_touches_the_star():
     flux = 1 - 0.002 * (np.abs((time - 1401 + 2) % 4 - 2) < 0.65) + rng.normal(0, 1e-3, len(time))
     got = fit_transit(time, flux, 4.0, 1401.0, 1.3, steps=300, burn=100)
     assert got["duration_h"]["high"] - got["duration_h"]["low"] > 0.01
+
+
+def test_chains_have_the_right_width():
+    """The moves must reproduce a known spread. emcee's snooker move fails this."""
+    import emcee
+
+    from skia.transit_fit import moves
+
+    rng = np.random.default_rng(0)
+    sampler = emcee.EnsembleSampler(28, 7, lambda x: -0.5 * np.sum(x**2, axis=1), moves=moves(),
+                                    vectorize=True)
+    sampler.random_state = np.random.RandomState(0).get_state()
+    sampler.run_mcmc(rng.normal(size=(28, 7)), 8000)
+    assert sampler.get_chain(discard=1000, flat=True).std() == pytest.approx(1, abs=0.02)
