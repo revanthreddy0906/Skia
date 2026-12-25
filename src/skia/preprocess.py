@@ -64,9 +64,12 @@ def fold(time: np.ndarray, period_d: float, t0_btjd: float) -> np.ndarray:
     return (time - t0_btjd + period_d / 2) % period_d - period_d / 2
 
 
-def bin_time(time, flux, width_d: float):
-    """Average in fixed time bins, skipping empty ones. Returns time, flux, count."""
-    index = np.floor((time - time[0]) / width_d).astype(int)
+def bin_time(time, flux, width_d: float, start: float | None = None):
+    """Average in fixed time bins, skipping empty ones. Returns time, flux, count.
+
+    The first bin begins at `start`, or at the first point when that is not given.
+    """
+    index = np.floor((time - (time[0] if start is None else start)) / width_d).astype(int)
     count = np.bincount(index)
     full = count > 0
     return (np.bincount(index, time)[full] / count[full],

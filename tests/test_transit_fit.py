@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 
-from skia.transit_fit import duration, fit_transit, red_noise_factor, transit_model
+from skia.preprocess import bin_time
+from skia.transit_fit import duration, fit_transit, level_each_dip, red_noise_factor, transit_model
 
 TRUTH = (1401.0, 3.0, 0.1, 9.0, 0.3, 0.3, 0.3)
 
@@ -31,3 +32,37 @@ def test_red_noise_widens_the_errors_and_white_noise_does_not():
     in_time = phase + np.round(time / 3.0) * 100
     assert red_noise_factor(white, phase, 0.13, in_time) < 1.3
     assert red_noise_factor(white + slow, phase, 0.13, in_time) > 1.8
+
+
+def test_blur_is_the_average_over_the_exposure():
+    exposure = 10 / 1440
+    fine = np.arange(1400.8, 1401.2, exposure / 100)
+    time, flux, _ = bin_time(fine, transit_model(TRUTH, fine), exposure, fine[0] - exposure / 200)
+    error = transit_model(TRUTH, time, exposure) - flux
+    assert np.abs(error).max() < 1e-4  # of a dip 0.0115 deep
+
+
+def test_length_is_not_biased_when_the_noise_is_tiny():
+    truth = (1401.0, 1.55, 0.07, 6.2, 0.78, 0.34, 0.38)  # a short dip with long, slanted edges
+    time = np.arange(1400, 1427, 2 / 1440)
+    flux = transit_model(truth, time, 2 / 1440) + np.random.default_rng(0).normal(0, 5e-5, len(time))
+    got = fit_transit(time, flux, 1.55, 1401.0, duration(truth), steps=900, burn=400)
+    assert got["duration_h"]["value"] == pytest.approx(duration(truth) * 24, rel=0.01)
+
+
+def test_each_dip_keeps_its_own_level():
+    rng = np.random.default_rng(0)
+    dip = np.repeat([0, 1, 2], 20)
+    sigma = rng.uniform(1, 2, 60)
+    residual = rng.normal(size=60)
+    shifted = residual + np.array([5.0, -3.0, 1.0])[dip] / sigma
+    np.testing.assert_allclose(level_each_dip(shifted, sigma, dip), level_each_dip(residual, sigma, dip))
+
+
+def test_chains_move_when_the_best_orbit_touches_the_star():
+    rng = np.random.default_rng(1)
+    time = np.arange(1400, 1427, 2 / 1440)
+    # A dip a third of the orbit long: least squares ends inside the star.
+    flux = 1 - 0.002 * (np.abs((time - 1401 + 2) % 4 - 2) < 0.65) + rng.normal(0, 1e-3, len(time))
+    got = fit_transit(time, flux, 4.0, 1401.0, 1.3, steps=300, burn=100)
+    assert got["duration_h"]["high"] - got["duration_h"]["low"] > 0.01
