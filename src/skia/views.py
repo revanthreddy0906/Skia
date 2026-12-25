@@ -51,10 +51,11 @@ def scale_view(view, level=None, depth=None):
     return np.clip((view - level) / max(depth, 1e-9), -3, 3)
 
 
-def make_example(lc: dict, period_d: float, t0: float, dur_d: float) -> dict:
+def make_example(lc: dict, period_d: float, t0: float, dur_d: float, shift_of=None) -> dict:
     """Views, scalars and the cleaned light curve for one signal in one sector.
 
     Raises ValueError when the sector does not show the signal well enough to judge.
+    `shift_of(time, depth)` replaces the centroid measurement: joined sectors need their own.
     """
     time, flux, col, row, pc, pr = clean(
         lc["time"], lc["pdcsap_flux"], lc["centroid_col"], lc["centroid_row"],
@@ -81,8 +82,11 @@ def make_example(lc: dict, period_d: float, t0: float, dur_d: float) -> dict:
     odd = bin_median(phase[is_odd], flat[is_odd], N_LOCAL, wide)
     even = bin_median(phase[~is_odd], flat[~is_odd], N_LOCAL, wide)
 
-    shift = centroid_shift(time, col, row, pc, pr, period_d, t0, dur_d, depth,
-                           lc.get("crowdsap", 1.0))
+    if shift_of:
+        shift = shift_of(time, depth)
+    else:
+        shift = centroid_shift(time, col, row, pc, pr, period_d, t0, dur_d, depth,
+                               lc.get("crowdsap", 1.0))
     centroid = [bin_median(phase, shift[a], N_LOCAL, wide) for a in ("col", "row")]
     centroid = [np.zeros(N_LOCAL) if c is None else np.tanh(c / 3) for c in centroid]
 

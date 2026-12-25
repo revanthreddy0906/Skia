@@ -31,7 +31,11 @@ class DipEncoder(nn.Module):
         self.out = nn.Sequential(nn.Flatten(), nn.Linear(6 * widths[-1], out), nn.ReLU())
 
     def forward(self, x):
-        return self.out(self.pool(self.conv(x)))
+        if self.training or len(x) < 64:
+            return self.out(self.pool(self.conv(x)))
+        # Explaining one signal asks about the same picture many times over: read it once.
+        once, back = torch.unique(x, dim=0, return_inverse=True)
+        return self.out(self.pool(self.conv(once)))[back]
 
 
 class ExoNet(nn.Module):

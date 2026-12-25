@@ -15,10 +15,18 @@ const KNOWN = [
   { tic: 97700520, sector: 33, name: "TIC 97700520", text: "A former planet candidate, since ruled out by follow-up." },
 ];
 
+const EVIDENCE = {
+  dip: "Shape of the dip", size: "Depth, length and period", orbit: "Light over the whole orbit",
+  secondary: "Half an orbit later", odd_even: "Odd against even dips",
+  position: "Where the light went missing", star: "The star itself",
+};
+
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fmt = (v, digits = 3) => v == null || !isFinite(v) ? "unknown" : Number(v).toLocaleString("en", { maximumSignificantDigits: digits });
 const fixed = (v, n) => v == null ? "unknown" : Number(v).toFixed(n);
+
+const MOST_SECTORS = 8;  // as MAX_SECTORS on the server
 
 let ticket = 0;          // changes on every navigation, so late answers are ignored
 let charts = [];
@@ -93,8 +101,9 @@ function starScene({ rp, b = 0, teff, size = 320, height = 250, label }) {
 
 /* ---------- Charts ---------- */
 
-/** One chart. `series`: {data, colour, width|points, name}. x and y are plain arrays. */
-function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, marks = [], hline, read, onHover }) {
+/** One chart. `series`: {data, colour, width|points, name}. x and y are plain arrays.
+    `bands()` gives the shaded stretches, {from, to, push, key}, and is asked again on each redraw. */
+function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, marks = [], hline, read, onHover, bands }) {
   const ink = css("--soft"), grid = css("--sky");
   const axis = { stroke: ink, font: "13px Atkinson, sans-serif", labelFont: "13px Atkinson, sans-serif", labelSize: 22,
     grid: { stroke: grid, width: 1 }, ticks: { stroke: css("--line"), size: 5, width: 1 } };
@@ -109,6 +118,7 @@ function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, ma
       points: { show: !!s.points, size: s.points || 0, fill: s.colour, width: 0 },
     }))],
     hooks: {
+      drawClear: [(u) => bands && drawBands(u, bands())],
       setSelect: [(u) => { u._zoomed = u.select.width > 0; }],
       draw: [(u) => {
         const { ctx, bbox } = u;
@@ -139,7 +149,40 @@ function chart(el, { x, series, xLabel, yLabel, height = 230, xRange, yRange, ma
   const watch = new ResizeObserver(() => el.clientWidth && plot.setSize({ width: el.clientWidth, height }));
   watch.observe(el);
   charts.push(() => { watch.disconnect(); plot.destroy(); });
+  return plot;
 }
+
+/** Shade stretches of a chart, stronger where they mattered more. Key ones get a line on top. */
+function drawBands(u, bands) {
+  const { ctx, bbox } = u, dpr = devicePixelRatio, right = bbox.left + bbox.width;
+  ctx.save();
+  for (const b of bands) {
+    if (Math.abs(b.push) < 0.04) continue;
+    // Whole pixels, so that neighbours meet without a seam.
+    const from = Math.max(Math.round(u.valToPos(b.from, "x", true)), bbox.left), to = Math.min(Math.round(u.valToPos(b.to, "x", true)), right);
+    if (to < from) continue;
+    const wide = Math.max(to - from, dpr);
+    ctx.fillStyle = css(b.push > 0 ? "--for" : "--against");
+    ctx.globalAlpha = 0.55 * Math.min(Math.abs(b.push), 1);
+    ctx.fillRect(from, bbox.top, wide, bbox.height);
+    if (b.key) { ctx.globalAlpha = 1; ctx.fillRect(from, bbox.top, wide, 4 * dpr); }
+  }
+  ctx.restore();
+}
+
+/** What drove the answer, as bands for a chart whose zero is `shift` hours after the dip.
+    Every chart uses one scale, so equal colour means equal weight. Weak pushes stay pale. */
+function pushes(s, kind, shift = 0) {
+  const why = s.why;
+  if (!why) return [];
+  const all = [...why.stretches.brightness, ...why.stretches.position], orbit = s.ephemeris.period_d * 24;
+  const most = Math.max(0.5, ...all.map((b) => Math.abs(b.push)));
+  return why.stretches[kind].flatMap((b) => [-1, 0, 1].map((turn) => {
+    const middle = b.hours - shift + turn * orbit;
+    return { from: middle - b.length / 2, to: middle + b.length / 2, push: b.push / most, key: b.key };
+  }));
+}
+const BAND_KEY = `<span><i class="band for"></i>Pushed towards the answer</span><span><i class="band against"></i>Pushed against it</span>`;
 function clearCharts() { charts.forEach((f) => f()); charts = []; }
 
 /** Break lines where nothing was recorded for half a day or more. */
@@ -239,7 +282,8 @@ function home() {
       const { sectors } = await api(`/api/stars/${tic}/sectors`);
       if (mine !== ticket) return;
       out.innerHTML = sectors.length
-        ? `<p>TESS watched this star in ${sectors.length} sector${sectors.length > 1 ? "s" : ""}, about 27 days each. Choose one to search.</p>
+        ? `<p>TESS watched this star in ${sectors.length} sector${sectors.length > 1 ? "s" : ""}, about 27 days each. ${sectors.length > 1 ? "Search them together to find smaller planets, or choose one." : "Choose it to search."}</p>
+           ${sectors.length > 1 ? `<p style="margin:.7rem 0"><button type="button" class="button" data-s="all">Search ${sectors.length > MOST_SECTORS ? `${MOST_SECTORS} sectors` : sectors.length === 2 ? "both sectors" : `all ${sectors.length} sectors`} together</button></p>` : ""}
            <div class="sectors">${sectors.map((s) => `<button type="button" data-s="${s}">${s}</button>`).join("")}</div>`
         : `<p class="error">TESS has no 2-minute data for TIC ${tic}. Check the number, or try a star from the list below.</p>`;
       out.querySelectorAll("[data-s]").forEach((b) => b.addEventListener("click", () => { location.hash = `#/star/${tic}/${b.dataset.s}`; }));
@@ -262,8 +306,8 @@ async function star(tic, sector, pixels = false) {
   const mine = ticket;
   showWorking(`Searching TIC ${tic}`);
   try {
-    const r = await follow(post("/api/analyze", { tic: +tic, sector: +sector, pixels }), mine);
-    if (r) result(r, `TIC ${tic}, sector ${sector}`, () => star(tic, sector, true));
+    const r = await follow(post("/api/analyze", { tic: +tic, sector: sector === "all" ? null : +sector, pixels }), mine);
+    if (r) result(r, `TIC ${tic}, sector${r.star.sectors ? "s " + r.star.sectors.join(", ") : " " + sector}`, r.star.sectors ? null : () => star(tic, sector, true));
   } catch (err) { if (mine === ticket) showError(err); }
 }
 
@@ -272,9 +316,23 @@ function verdict(r) {
   if (!good.length) return "No repeating dips stand out from the noise";
   const n = good.length === 1 ? "One repeating dip" : `${good.length} repeating dips`;
   const c = good[0].classification, p = c.probabilities?.[c.class];
+  if (c.sure === false) return good.length === 1 ? `${n}, but Skia is not sure what causes it` : `${n}; Skia is not sure what causes the strongest`;
   const how = c.method === "rules" ? "consistent with" : p > 0.8 ? "very likely" : p > 0.5 ? "probably" : "possibly";
   const what = { transit: "a transit", eclipse: "an eclipsing binary", blend: "a neighbouring star", other: "not a planet or eclipse" }[c.class];
   return good.length === 1 ? `${n}, ${how} ${what}` : `${n}; the strongest is ${how} ${what}`;
+}
+
+/** For a signal Skia will not name: where it leans, and how strongly. */
+function leaning(c) {
+  const [a, b] = CLASSES.slice().sort((x, y) => c.probabilities[y] - c.probabilities[x]), share = (k) => (100 * c.probabilities[k]).toFixed(0) + "%";
+  return `It leans towards ${CLASS_TEXT[a].split(":")[0]} (${share(a)}), then ${CLASS_TEXT[b].split(":")[0]} (${share(b)}).`;
+}
+
+/** How the probabilities came about, and when they are enough to name a cause. */
+function judged(c, r) {
+  const best = c.sure === false ? "" : `Skia's best reading is ${CLASS_TEXT[c.class]}. `;
+  if (c.joined) return `${best}The dip is too faint to judge in single sectors, which is what the networks learned from. ${c.sure === false ? "Skia names no cause for such dips, because its answers on joined sectors have not been checked on unseen stars." : "Read these numbers with care."}`;
+  return `${best}${c.sectors_judged ? `This is the average over the ${c.sectors_judged} sectors that show the dip clearly. ` : ""}${r.model.sure_from ? `Skia names a cause only when a bar reaches the ${(100 * r.model.sure_from).toFixed(0)}% line, because <a href="#/results">its weaker answers are often wrong</a>.` : ""}`;
 }
 
 function result(r, title, addPixels, extra = "") {
@@ -283,17 +341,17 @@ function result(r, title, addPixels, extra = "") {
   const facts = [s.tmag && `magnitude ${fixed(s.tmag, 1)}`, s.teff && `${fmt(s.teff, 4)} K`, s.radius && `${fmt(s.radius, 3)} times the Sun's radius`].filter(Boolean);
   const usable = r.signals.filter((x) => x.classification);
   main.innerHTML = `<div class="result">
-    <header class="verdict"><p class="soft">${esc(title)}${facts.length ? `. Star: ${facts.join(", ")}.` : ""}</p><h1>${verdict(r)}</h1>${extra}
+    <header class="verdict"><p class="soft">${esc(title)}${facts.length ? `. Star: ${facts.join(", ")}.` : ""}</p><h1>${verdict(r)}</h1>${usable[0]?.classification.sure === false ? `<p>${leaning(usable[0].classification)}</p>` : ""}${extra}
       ${usable.length > 1 ? `<div class="tabs" role="tablist" aria-label="Signals">${usable.map((x, i) => `<button role="tab" aria-selected="${!i}" data-i="${i}">Every ${fmt(x.ephemeris.period_d, 4)} days</button>`).join("")}</div>` : ""}
-      ${r.signals.length > usable.length ? `<p class="soft">${r.signals.length - usable.length} further signal could not be judged from one sector.</p>` : ""}
+      ${r.signals.length > usable.length ? `<p class="soft">${r.signals.length - usable.length} further signal could not be judged from ${s.sectors ? "these sectors" : "one sector"}.</p>` : ""}
     </header>
     <div id="signal"></div>
     <section class="stack"><h2>The whole light curve</h2>
       <div class="panel"><h3>As recorded</h3><div class="chart" id="raw"></div><p class="readout"></p>
         <div class="legend"><span><i style="background:${css("--ink")}"></i>Brightness</span><span><i style="background:${css("--eclipse")}"></i>Slow trend, removed before searching</span>${r.light_curve.momentum_dumps.length ? "<span>Ticks at the bottom: thruster firings, which can fake a dip</span>" : ""}</div></div>
-      <div class="panel"><h3>With the slow trend removed</h3><div class="chart" id="flat"></div><p class="readout"></p></div>
+      <div class="panel"><h3>With the slow trend removed</h3><div class="chart" id="flat"></div><p class="readout"></p>${usable.some((x) => x.why) ? `<p class="note">Purple marks the moments that pushed hardest towards this signal's class.</p>` : ""}</div>
       <div class="panel"><h3>How well each period explains the dips</h3><div class="chart" id="power"></div><p class="readout"></p>
-        <p class="note">The dashed line is the detection threshold, SDE ${r.min_sde}. In pure random noise, about one star in a hundred would pass it.</p></div>
+        <p class="note">${s.sectors ? `The dashed line is the detection threshold, ${r.min_sde}. Strength is the combined signal to noise of all the dips but the strongest one, so a single glitch cannot reach it.` : `The dashed line is the detection threshold, SDE ${r.min_sde}. In pure random noise, about one star in a hundred would pass it.`}</p></div>
       <p class="row"><button class="link" id="save" type="button">Download these results (JSON)</button>${addPixels && usable.length && !usable[0].pixels ? `<button class="link" id="px" type="button">Check the pixels too (50 MB download on the server)</button>` : ""}</p>
     </section></div>`;
 
@@ -301,11 +359,19 @@ function result(r, title, addPixels, extra = "") {
   chart(main.querySelector("#raw"), { x: lc.time, marks: lc.momentum_dumps, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
     series: [{ data: dimming(lc.flux), colour: css("--ink"), points: 2.5 }, { data: dimming(lc.trend), colour: css("--eclipse"), width: 2 }],
     read: (i) => lc.flux[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flux[i] - 1) * 100, 3)}%, trend ${fixed((lc.trend[i] - 1) * 100, 3)}%` });
-  chart(main.querySelector("#flat"), { x: lc.time, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
+  let shown = null;                   // the signal whose reasons are shaded on the light curve
+  const reasons = () => {
+    if (!shown?.why) return [];
+    const { t0_btjd: t0, period_d: p } = shown.ephemeris, first = lc.time[0], last = lc.time.at(-1), out = [];
+    const key = pushes(shown, "brightness").filter((b) => b.key && Math.abs(b.from + b.to) <= p * 24);
+    for (let n = Math.floor((first - t0) / p); t0 + n * p <= last + p; n++) for (const b of key) out.push({ ...b, from: t0 + n * p + b.from / 24, to: t0 + n * p + b.to / 24 });
+    return out;
+  };
+  const whole = chart(main.querySelector("#flat"), { x: lc.time, bands: reasons, xLabel: "Time (days, BTJD)", yLabel: "Change (%)", height: 210,
     series: [{ data: dimming(lc.flat), colour: css("--ink"), points: 2.5 }],
     read: (i) => lc.flat[i] == null ? "" : `Day ${fixed(lc.time[i], 2)}: ${fixed((lc.flat[i] - 1) * 100, 3)}%` });
   const pg = r.periodogram;
-  if (pg) chart(main.querySelector("#power"), { x: pg.period, xLabel: "Period (days)", yLabel: "Strength (SDE)", height: 210, hline: r.min_sde,
+  if (pg) chart(main.querySelector("#power"), { x: pg.period, xLabel: "Period (days)", yLabel: s.sectors ? "Strength" : "Strength (SDE)", height: 210, hline: r.min_sde,
     series: [{ data: pg.power, colour: css("--ink"), width: 1.5 }], read: (i) => `${fixed(pg.period[i], 4)} days: ${fixed(pg.power[i], 1)}` });
 
   main.querySelector("#save").addEventListener("click", () => {
@@ -321,6 +387,7 @@ function result(r, title, addPixels, extra = "") {
   const show = (i) => {
     own.forEach((f) => f()); charts = [];
     if (usable[i]) signal(main.querySelector("#signal"), usable[i], r);
+    shown = usable[i]; whole.redraw(false);
     own = charts; charts = [...shared, ...own];
   };
   show(0);
@@ -345,26 +412,28 @@ function signal(el, s, r) {
       <div class="shadow"><h2>${planetLike ? "The shadow, to scale" : "If it were one dark body"}</h2>${scene.svg}
         <p class="note">${s.planet_radius_earth ? `A dip this deep needs a body ${fmt(s.planet_radius_earth, 2)} times Earth's width${planetLike ? "" : ", if it crosses this star"}.` : "The star's size is unknown, so the body's size is too."} Move along the curve to move it.</p></div>
       <div><h2>Every dip, stacked</h2><div class="chart" id="fold"></div><p class="readout"></p>
-        <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Fitted planet model</span>` : ""}</div></div>
+        <div class="legend"><span><i style="background:${css("--other")}"></i>Measurements</span><span><i style="background:${css("--ink")}"></i>Average</span>${fit ? `<span><i style="background:${css("--transit")}"></i>Fitted planet model</span>` : ""}${s.why ? BAND_KEY : ""}</div></div>
     </section>
     <section class="two">
       <div class="stack"><h2>What it looks like</h2>
-        ${c.probabilities ? `<dl class="bars">${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
+        ${c.probabilities ? `<dl class="bars"${r.model.sure_from && !c.joined ? ` style="--line-at:${100 * r.model.sure_from}%"` : ""}>${CLASSES.map((k) => `<dt><span>${k[0].toUpperCase() + k.slice(1)}</span></dt>
           <dd class="track" style="margin:0"><span class="fill" style="width:${100 * c.probabilities[k]}%;background:${css("--" + k)}"></span></dd>
           <dd class="num" style="margin:0">${(100 * c.probabilities[k]).toFixed(0)}% <span class="soft">±${(100 * c.spread[k]).toFixed(0)}</span></dd>`).join("")}</dl>
-          <p class="note">Skia's best reading is ${CLASS_TEXT[c.class]}. The ± is how much its ${r.model.networks} networks disagree.</p>`
+          ${c.sure === false ? `<p><strong>Not sure.</strong> ${leaning(c)}</p>` : ""}
+          <p class="note">${judged(c, r)} The ± is how much its ${r.model.networks} networks disagree.</p>`
         : `<p>By fixed rules, this looks like ${CLASS_TEXT[c.class]}.</p><p class="note">No trained model is installed yet, so there are no probabilities to show.</p>`}
         ${s.significant ? "" : `<p class="error">Weak signal: its SNR is below ${r.min_snr}. Treat any reading with care.</p>`}</div>
       <div class="stack"><h2>Checks a human would make</h2><ul class="checks">${c.rules.checks.map((k) => {
         const [cls, word] = k.passed == null ? ["unknown", "Unknown"] : k.passed ? ["pass", "✓ Yes"] : ["fail", "✕ No"];
         return `<li><span class="state ${cls}">${word}</span><span>${esc(k.name)} <span class="soft">(${esc(k.detail)})</span></span></li>`; }).join("")}</ul></div>
     </section>
+    ${s.why ? whySection(s) : ""}
     <section class="stack"><h2>Measurements</h2><div class="scroll"><table><thead><tr><th>Quantity</th><th class="num">Value</th><th class="num">${fit ? "68% range" : ""}</th></tr></thead><tbody>
       ${fit ? `<tr><th>Period</th>${range(fit.period_d, 5, "days")}</tr><tr><th>Length of each dip</th>${range(fit.duration_h, 2, "hours")}</tr>
         <tr><th>Depth</th>${range(fit.depth_ppm, 0, "ppm")}</tr><tr><th>Planet width / star width</th>${range(fit.rp_over_rs, 4, "")}</tr>`
       : `<tr><th>Period</th><td class="num">${fixed(e.period_d, 4)} days</td><td></td></tr><tr><th>Length of each dip</th><td class="num">${fixed(e.dur_d * 24, 1)} hours</td><td></td></tr>
         <tr><th>Depth</th><td class="num">${fixed(e.depth * 1e6, 0)} ppm</td><td></td></tr>`}
-      <tr><th>Detection strength (SDE)</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">false-alarm chance ${e.fap == null ? "unknown" : e.fap <= 1e-4 ? "under 0.01%" : fmt(100 * e.fap, 2) + "%"}, if noise is random</td></tr>
+      ${r.star.sectors ? `<tr><th>Detection strength</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">needs ${r.min_sde}</td></tr>` : `<tr><th>Detection strength (SDE)</th><td class="num">${fixed(e.sde, 1)}</td><td class="num soft">false-alarm chance ${e.fap == null ? "unknown" : e.fap <= 1e-4 ? "under 0.01%" : fmt(100 * e.fap, 2) + "%"}, if noise is random</td></tr>`}
       <tr><th>Signal to noise</th><td class="num">${fixed(e.snr, 1)}</td><td class="num soft">${e.n_transits} dips seen</td></tr></tbody></table></div>
       ${fit && !fit.converged ? `<p class="error">The fit had not fully settled, so its ranges may be too narrow.</p>` : ""}
       ${s.fit_error ? `<p class="soft">No model fit: ${esc(s.fit_error)}.</p>` : ""}
@@ -387,6 +456,7 @@ function signal(el, s, r) {
   if (fit) sets.push({ x: fit.model.hours, y: dimming(fit.model.flux) });
   const m = merge(...sets);
   chart(el.querySelector("#fold"), { x: m.x, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 300,
+    bands: () => pushes(s, "brightness"),
     series: [{ data: m.ys[0], colour: css("--other"), points: 2.5 }, { data: m.ys[1], colour: css("--ink"), width: 2 }, ...(fit ? [{ data: m.ys[2], colour: css("--transit"), width: 2.5 }] : [])],
     read: (i) => `${fixed(m.x[i], 2)} hours from the middle: ${fixed(at(hours, dimming(f.local), m.x[i]), 3)}% on average`,
     onHover: (h) => place(h == null ? 0 : h * speed) });
@@ -396,16 +466,43 @@ function signal(el, s, r) {
   const small = { xLabel: "Hours", yLabel: "Change (%)", height: 190 };
   chart(el.querySelector("#oddeven"), { ...small, x: hours, yRange, series: [{ data: dimming(odd), colour: css("--transit") }, { data: dimming(f.even), colour: css("--eclipse") }],
     read: (i) => `Odd ${fixed((odd[i] - 1) * 100, 3)}%, even ${fixed((f.even[i] - 1) * 100, 3)}%` });
-  chart(el.querySelector("#second"), { ...small, x: hours, yRange, series: [{ data: dimming(f.secondary), colour: css("--ink") }], read: (i) => `${fixed((f.secondary[i] - 1) * 100, 3)}%` });
+  chart(el.querySelector("#second"), { ...small, x: hours, yRange, bands: () => pushes(s, "brightness", e.period_d * 12), series: [{ data: dimming(f.secondary), colour: css("--ink") }], read: (i) => `${fixed((f.secondary[i] - 1) * 100, 3)}%` });
   if (s.centroid.offset_px != null) {
     const span = Math.max(1.5, ...f.centroid_px.flat().map(Math.abs));
-    chart(el.querySelector("#centroid"), { ...small, yLabel: "Pixels", x: hours, yRange: [-span, span], series: [{ data: f.centroid_px[0], colour: css("--transit") }, { data: f.centroid_px[1], colour: css("--eclipse") }],
+    chart(el.querySelector("#centroid"), { ...small, yLabel: "Pixels", x: hours, yRange: [-span, span], bands: () => pushes(s, "position"), series: [{ data: f.centroid_px[0], colour: css("--transit") }, { data: f.centroid_px[1], colour: css("--eclipse") }],
       read: (i) => `Column ${fixed(f.centroid_px[0][i], 2)}, row ${fixed(f.centroid_px[1][i], 2)}` });
   }
+  if (s.why && f.orbit) chart(el.querySelector("#orbit"), { x: f.orbit_hours, xLabel: "Hours from the middle of the dip", yLabel: "Change (%)", height: 230,
+    bands: () => pushes(s, "brightness"), series: [{ data: dimming(f.orbit), colour: css("--ink"), width: 1.5 }],
+    read: (i) => `${fixed(f.orbit_hours[i], 1)} hours: ${fixed((f.orbit[i] - 1) * 100, 3)}%` });
   if (s.pixels && !s.pixels.error) {
     drawPixels(el.querySelector("#image"), s.pixels.image, s.pixels, true);
     drawPixels(el.querySelector("#diff"), s.pixels.difference, s.pixels, false);
   }
+}
+
+/** The reasons, in words and bars. Every number was measured by changing the model's inputs. */
+function whySection(s) {
+  const w = s.why, share = (v) => `${(100 * v).toFixed(0)}%`, name = w.class;
+  const kinds = Object.entries(w.evidence ?? {}).sort((a, b) => b[1] - a[1]);
+  const most = Math.max(0.5, ...kinds.map(([, v]) => Math.abs(v)));
+  const [first, second] = kinds, against = kinds.at(-1);
+  const lower = (k) => { const t = EVIDENCE[k]; return t[0].toLowerCase() + t.slice(1); };
+  const lead = !kinds.length || first[1] <= 0 ? "" : `<p>Most in favour of ${name}: <strong>${lower(first[0])}</strong>${second[1] > 0.25 * first[1] ? `, then ${lower(second[0])}` : ""}.${against[1] < -0.1 * first[1] ? ` Against it: ${lower(against[0])}.` : ""}</p>`;
+  // Judge by the measured effect of flattening every curve, not by how the shading looks.
+  const small = Math.abs(w.probability - w.all_flat) < 0.1;
+  const test = small
+    ? `The curves decide little here. With every curve flattened, and only the measured numbers left, Skia still gives ${name} ${share(w.all_flat)}, against ${share(w.probability)} with them.`
+    : `Skia gives ${name} ${share(w.probability)}. Flatten only the stretches marked with a solid line on top, and that becomes ${share(w.without_key)}. Flatten everything except them, and it becomes ${share(w.only_key)}.`;
+  return `<section class="stack"><h2>${s.classification.sure === false ? "Why Skia leans this way" : "Why Skia decided this"}</h2>${s.classification.explained_sector ? `<p class="note">The answer averages ${s.classification.sectors_judged} sectors. These are the reasons in sector ${s.classification.explained_sector}, the one most sure of it.</p>` : ""}${lead}
+    <div class="${kinds.length ? "two" : ""}">
+      ${kinds.length ? `<div class="stack"><h3>What counted, for and against</h3><ul class="pushes">${kinds.map(([k, v]) => `<li><span>${EVIDENCE[k]}</span>
+        <span class="lane"><span class="${v < 0 ? "against" : "for"}" style="width:${50 * Math.abs(v) / most}%"></span></span><span class="num">${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(1)}</span></li>`).join("")}</ul>
+        <p class="note">Each kind of evidence is swapped for that of other real signals, to see how far the answer moves. At +0.7 it doubles the odds of ${name}, and at −0.7 it halves them.</p></div>` : ""}
+      <div class="stack"><h3>Where on the curve it looked</h3><div class="panel"><div class="chart" id="orbit"></div><p class="readout"></p><div class="legend">${BAND_KEY}</div></div>
+        <p class="note">${test}</p></div>
+    </div>
+    <p class="note">The same shading is on the other charts. This shows what the model used. It does not show that the model is right.</p></section>`;
 }
 
 function at(xs, ys, x) {
@@ -464,11 +561,33 @@ function sandbox() {
 
 const MODEL_NAMES = { rules: "Fixed rules", trees: "Boosted trees", cnn: "CNN", cnn_pretrained: "CNN, pretrained on Kepler", cnn_no_centroid: "CNN without position data", cnn_no_secondary: "CNN without the half-orbit view", transformer: "Transformer" };
 
+/** The class Skia names for a row of scores, or "not sure" below the threshold. */
+function says(x, threshold) {
+  const top = CLASSES.reduce((a, b) => x["p_" + b] > x["p_" + a] ? b : a);
+  return x["p_" + top] >= threshold ? top : `<span class="soft">not sure</span>`;
+}
+
+/** What it is worth to say "not sure", and how stated confidence compares with being right. */
+function trust(c, pct) {
+  const parts = [["test", "Test stars"], ["holdout", "Unseen sectors"]].filter(([k]) => c[k]);
+  const right = (p) => p.right == null ? "–" : `${pct(p.right)} <span class="soft">(${pct(p.right_95[0])} to ${pct(p.right_95[1])})</span>`;
+  const steps = [...new Set(parts.flatMap(([k]) => c[k].bins.map((b) => b.from)))].sort((a, b) => a - b);
+  return `<p>Skia names a cause only at ${pct(c.threshold)} confidence or more, and otherwise says it is not sure. That line was set on ${c.chosen_on} separate validation signals, where the answers above it are right at least ${pct(c.target)} of the time.</p>
+    <div class="two"><div class="stack"><h3>What saying "not sure" is worth</h3><div class="scroll"><table><thead><tr><th></th>${parts.map(([, n]) => `<th class="num">${n}</th>`).join("")}</tr></thead><tbody>
+      <tr><th>Says "not sure"</th>${parts.map(([k]) => `<td class="num">${pct(1 - c[k].share_given)}</td>`).join("")}</tr>
+      <tr><th>Right when it names a cause</th>${parts.map(([k]) => `<td class="num">${right(c[k].given)}</td>`).join("")}</tr>
+      <tr><th>Best guess right when not sure</th>${parts.map(([k]) => `<td class="num">${right(c[k].held_back)}</td>`).join("")}</tr></tbody></table></div>
+      <p class="note">For a star of your own, the unseen sectors are the closer guide.</p></div>
+    <div class="stack"><h3>How often each confidence is right</h3><div class="scroll"><table><thead><tr><th>Confidence</th>${parts.map(([, n]) => `<th class="num">${n}</th>`).join("")}</tr></thead><tbody>${steps.map((from) => {
+      const at = parts.map(([k]) => c[k].bins.find((b) => b.from === from)), to = at.find(Boolean).to;
+      return `<tr><th>${from ? `${pct(from)} to ${pct(to)}` : `Under ${pct(to)}`}</th>${at.map((b) => `<td class="num">${b ? `${pct(b.right)} <span class="soft">of ${b.count}</span>` : "–"}</td>`).join("")}</tr>`; }).join("")}</tbody></table></div></div></div>`;
+}
+
 async function results() {
   const mine = ticket;
   main.innerHTML = `<div class="page"><p class="soft" role="status">Loading results</p></div>`;
-  let metrics, measurements, rows;
-  try { [{ metrics, measurements }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
+  let metrics, measurements, together, sure, rows;
+  try { [{ metrics, measurements, sector_measurements: together, confidence: sure }, rows] = await Promise.all([api("/api/metrics"), api("/api/predictions")]); }
   catch (err) { if (mine === ticket) showError(err); return; }
   if (mine !== ticket) return;
   const pct = (v) => v == null ? "–" : (100 * v).toFixed(0) + "%", two = (v) => v == null ? "–" : v.toFixed(2);
@@ -483,21 +602,27 @@ async function results() {
       <p class="note">Ranges in brackets are 95% intervals. The model used here was chosen on separate validation stars, not on these scores.</p></section>
     <section class="two"><div class="stack"><h2>Class by class</h2><div class="scroll"><table><thead><tr><th>Class</th><th class="num">Precision</th><th class="num">Recall</th><th class="num">Stars</th></tr></thead><tbody>${CLASSES.map((c) => `<tr><th>${c}</th><td class="num">${pct(t.per_class[c].precision)}</td><td class="num">${pct(t.per_class[c].recall)}</td><td class="num">${t.per_class[c].count}</td></tr>`).join("")}</tbody></table></div></div>
       <div class="stack"><h2>What gets mixed up</h2><div class="scroll"><table class="confusion"><thead><tr><th>True, down</th>${CLASSES.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${t.confusion.map((row, i) => { const n = Math.max(row.reduce((a, b) => a + b), 1); return `<tr><th>${CLASSES[i]}</th>${row.map((v) => `<td class="num" style="background:rgb(37 125 224 / ${(0.55 * v / n).toFixed(2)})">${v}</td>`).join("")}</tr>`; }).join("")}</tbody></table></div></div></section>
-    <section class="stack"><h2>Can its confidence be trusted?</h2><p>On average, stated confidence is off by ${pct(t.ece)} from how often it is right (${pct(metrics.ece_before_calibration)} before calibration).</p>
-      ${metrics.unexplained_false_positives ? `<p>A harder test: ${metrics.unexplained_false_positives.false_positives} false positives whose cause nobody recorded. Skia wrongly calls ${pct(metrics.unexplained_false_positives.called_transit[metrics.published])} of them transits.</p>` : ""}</section>`;
+    <section class="stack"><h2>Can its confidence be trusted?</h2><p>On average, stated confidence is off by ${pct(t.ece)} from how often it is right (${pct(metrics.ece_before_calibration)} before calibration).</p>${sure?.threshold ? trust(sure, pct) : ""}
+      ${metrics.unexplained_false_positives ? `<p>A harder test: ${metrics.unexplained_false_positives.false_positives} false positives whose cause nobody recorded. Skia wrongly calls ${pct(metrics.unexplained_false_positives.called_transit[metrics.published])} of them transits${sure?.threshold && sure.unexplained_false_positives ? `, and is sure of it for ${pct(sure.unexplained_false_positives.called_transit_and_sure / sure.unexplained_false_positives.count)}` : ""}.</p>` : ""}</section>`;
   }
   if (measurements) {
     const p = measurements.parameters, inj = measurements.injection;
     html += `<section class="two">${inj ? `<div class="stack"><h2>Hidden planets found</h2><div class="scroll"><table><thead><tr><th>Planet width (Earths)</th><th class="num">Found</th><th class="num">Tried</th></tr></thead><tbody>${Object.entries(inj.by_radius).sort((a, b) => a[0] - b[0]).map(([k, v]) => `<tr><th>${k}</th><td class="num">${pct(v.recovered)}</td><td class="num">${v.count}</td></tr>`).join("")}</tbody></table></div><p class="note">Made-up planets added to real quiet stars, one sector each. Turned upside down, ${pct(inj.false_alarm_rate_inverted)} of the same stars gave a false alarm.</p></div>` : ""}
       ${p?.period_d ? `<div class="stack"><h2>Accuracy of measurements</h2><div class="scroll"><table><thead><tr><th>Quantity</th><th class="num">Typical error</th><th class="num">Catalogue value in 68% range</th></tr></thead><tbody>${[["period_d", "Period"], ["duration_h", "Length of dip"], ["depth_ppm", "Depth"]].map(([k, n]) => `<tr><th>${n}</th><td class="num">${fmt(p[k].median_error_pct, 2)}%</td><td class="num">${pct(p[k].inside_68_interval)}</td></tr>`).join("")}</tbody></table></div><p class="note">${p.fitted} known planets. Honest ranges should contain the catalogue value about 68% of the time.</p></div>` : ""}</section>`;
   }
+  if (together) {
+    const line = (name, v) => `<tr><th>${name}</th>${["one", "each", "all"].map((k) => `<td class="num">${pct(v[k].share)}</td>`).join("")}<td class="num">${v.one.count}</td></tr>`;
+    html += `<section class="stack"><h2>Several sectors together</h2><p>The same planets hidden in every sector of ${together.stars} quiet stars, half of them with ${together.median_sectors} sectors or more.</p>
+      <div class="scroll"><table><thead><tr><th>Planet width (Earths)</th><th class="num">Found in one sector</th><th class="num">Found in any sector, each searched alone</th><th class="num">Found with sectors combined</th><th class="num">Tried</th></tr></thead><tbody>
+      ${Object.entries(together.by_radius).sort((a, b) => a[0] - b[0]).map(([k, v]) => line(k, v)).join("")}${line("False alarms, on stars turned upside down", together.false_alarms_inverted)}</tbody></table></div></section>`;
+  }
   if (rows.length) html += `<section class="stack"><h2>Every unseen star</h2><div class="row"><label class="field"><span>Show</span><select id="which"><option value="holdout">Unseen sectors</option><option value="test">Test stars</option></select></label>
       <label class="field"><span>Sort by</span><select id="sort">${CLASSES.map((c) => `<option value="p_${c}">${c} score</option>`).join("")}</select></label></div>
-      <div class="scroll"><table><thead><tr><th>Star</th><th>Signal</th><th>Catalogue says</th>${CLASSES.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody id="rows"></tbody></table></div></section>`;
+      <div class="scroll"><table><thead><tr><th>Star</th><th>Signal</th><th>Catalogue says</th>${sure?.threshold ? "<th>Skia says</th>" : ""}${CLASSES.map((c) => `<th class="num">${c}</th>`).join("")}</tr></thead><tbody id="rows"></tbody></table></div></section>`;
   main.innerHTML = `<div class="page">${html}</div>`;
   if (rows.length) {
     const which = main.querySelector("#which"), sort = main.querySelector("#sort");
-    const draw = () => { main.querySelector("#rows").innerHTML = rows.filter((x) => x.split === which.value).sort((a, b) => b[sort.value] - a[sort.value]).slice(0, 200).map((x) => `<tr><th><a href="#/star/${x.tic}/${x.sector}">TIC ${x.tic}</a></th><td>${esc(x.signal)}</td><td>${x.label === "fp_unspecified" ? "false positive, cause unknown" : esc(x.label)}</td>${CLASSES.map((c) => `<td class="num">${pct(x["p_" + c])}</td>`).join("")}</tr>`).join(""); };
+    const draw = () => { main.querySelector("#rows").innerHTML = rows.filter((x) => x.split === which.value).sort((a, b) => b[sort.value] - a[sort.value]).slice(0, 200).map((x) => `<tr><th><a href="#/star/${x.tic}/${x.sector}">TIC ${x.tic}</a></th><td>${esc(x.signal)}</td><td>${x.label === "fp_unspecified" ? "false positive, cause unknown" : esc(x.label)}</td>${sure?.threshold ? `<td>${says(x, sure.threshold)}</td>` : ""}${CLASSES.map((c) => `<td class="num">${pct(x["p_" + c])}</td>`).join("")}</tr>`).join(""); };
     which.addEventListener("change", draw); sort.addEventListener("change", draw); draw();
   }
 }
@@ -512,7 +637,7 @@ function route() {
     const here = a.getAttribute("href").replace(/^#\/?/, "") === (path[0] === "star" ? "" : path[0]);
     here ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   });
-  if (path[0] === "star" && /^\d+$/.test(path[1]) && /^\d+$/.test(path[2])) star(path[1], path[2]);
+  if (path[0] === "star" && /^\d+$/.test(path[1]) && /^(\d+|all)$/.test(path[2])) star(path[1], path[2]);
   else if (path[0] === "sandbox") sandbox();
   else if (path[0] === "results") results();
   else home();

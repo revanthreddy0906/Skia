@@ -54,7 +54,20 @@ def test_sandbox_reports_what_was_hidden(client):
 
 
 def test_no_model_means_no_scores(client):
-    assert client.get("/api/metrics").json() == {"metrics": None, "measurements": None}
+    assert client.get("/api/metrics").json() == {
+        "metrics": None, "measurements": None, "sector_measurements": None, "confidence": None}
     assert client.get("/api/predictions").json() == []
     assert client.get("/").status_code == 200
     assert client.get("/examples.json").json()["hero"]
+
+
+def test_sectors_searched_together(client, monkeypatch, star):
+    monkeypatch.setattr(server, "find_sectors", lambda tic: {5: "a", 6: "b"} if tic == 1 else {5: "a"})
+    monkeypatch.setattr(server, "fetch_key", lambda tic, s, key, **k: {
+        **star(seed=s), "sector": s, "time": star()["time"] + 30 * (s - 5)})
+    job = finish(client, client.post("/api/analyze", json={"tic": 1}))
+    assert job["status"] == "done", job["error"]
+    assert job["result"]["star"]["sectors"] == [5, 6]
+    alone = finish(client, client.post("/api/analyze", json={"tic": 2}))
+    assert "only one sector" in alone["error"]
+    assert client.post("/api/analyze", json={"tic": 1, "pixels": True}).status_code == 422
