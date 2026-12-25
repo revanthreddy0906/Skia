@@ -101,6 +101,48 @@ higher than the 34% above because stars with many sectors are a different sample
 this table only. The thresholds were chosen on 60 other stars. From 3 Earth radii up, one sector
 already does most of the work. `scripts/measure_sectors.py` repeats the measurement.
 
+## Unconfirmed candidates, ranked
+
+NASA lists 5,284 TESS signals that nobody has settled yet. Skia searched the 3,721 of them that have
+a usable period and 2-minute data (3,663 stars, up to eight sectors each), without being told the
+period, and scored what it found. **These are candidates, not discoveries.** A high score says
+"looks like the planets Skia knows"; only follow-up observations can settle one.
+
+The ranking was first checked on 811 settled stars the model never trained on. The scoring was chosen
+on validation stars, and "top" was fixed at 0.9 before any result was seen.
+
+| Score | Share that are real planets (322 settled signals) |
+|---|---|
+| **0.9 and up** | **90%** of 50 (79 to 96) |
+| 0.7 to 0.9 | 89% of 38 |
+| 0.4 to 0.7 | 64% of 53 |
+| 0.1 to 0.4 | 35% of 37 |
+| below 0.1 | 9% of 144 |
+
+A second check used the candidates themselves, since the list lags behind the literature:
+
+| Group | Score 0.9 or more |
+|---|---|
+| Published as planets since, still listed as candidates | 30% of 154 (23 to 38) |
+| Still open | 11% of 3,449 (10 to 12) |
+| Notes name a binary or a neighbouring star | 5% of 114 (2 to 11) |
+
+The final list has 2,889 candidates, 381 of them at 0.9 or more. Read it with these limits:
+
+- **Expect fewer than 90% of the top 381 to be planets.** Settled signals are easier than open ones.
+- **A low score is not a verdict.** The top band holds only a third of the known planets.
+- **It favours giants.** Only 36 of the 381 are 4 Earth radii or smaller. A dip the size of Jupiter's
+  can also be a small star, which a light curve alone cannot tell apart.
+- **One sector is weaker evidence.** 106 of the 381 have a single sector. In the settled check only
+  3 of 5 such top scorers were planets, against 42 of 45 with two or more clear sectors.
+- 112 very faint dips are listed apart: their scores were tested on just 12 settled signals.
+- Published planets, noted binaries, training stars and signals the search missed are left out.
+
+`models/candidates.csv` is the list and `models/candidates.json` holds the checks. The app shows both
+under Candidates, with a one-page summary for each that prints on A4. To repeat it, run
+`scripts/rank_candidates.py` with `settled`, `candidates`, then `rank`; the first two take hours and
+pick up where they stopped.
+
 ## Did more training data help? No
 
 We added 4,221 real examples and 739 made-up planets to the 1,709 training signals, then trained
@@ -235,6 +277,7 @@ src/skia/model.py        multi-view CNN, and the transformer experiment
 src/skia/train.py        Kepler pretraining, fine-tuning, ensemble, calibration
 src/skia/explain.py      what drove each answer
 src/skia/confidence.py   when to say "not sure"
+src/skia/candidates.py   score a listed signal, for ranking unconfirmed candidates
 src/skia/baseline.py     boosted trees on the numbers only
 src/skia/evaluate.py     per-class scores, intervals, calibration, figures
 src/skia/transit_fit.py  batman + emcee

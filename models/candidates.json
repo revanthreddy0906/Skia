@@ -1,0 +1,117 @@
+{
+ "score": "app",
+ "average_precision_on_validation": {
+  "app": 0.9568,
+  "alone": 0.9517,
+  "joined": 0.9508
+ },
+ "signals": 322,
+ "planets": 139,
+ "roc_auc": [
+  0.865,
+  0.8204,
+  0.9085
+ ],
+ "average_precision": [
+  0.8471,
+  0.7939,
+  0.9042
+ ],
+ "planet_share_by_score": {
+  "0.9 to 1": {
+   "share": 0.9,
+   "count": 50,
+   "low": 0.7864,
+   "high": 0.9565
+  },
+  "0.7 to 0.9": {
+   "share": 0.8947,
+   "count": 38,
+   "low": 0.7587,
+   "high": 0.9583
+  },
+  "0.4 to 0.7": {
+   "share": 0.6415,
+   "count": 53,
+   "low": 0.5069,
+   "high": 0.757
+  },
+  "0.1 to 0.4": {
+   "share": 0.3514,
+   "count": 37,
+   "low": 0.2183,
+   "high": 0.5124
+  },
+  "0 to 0.1": {
+   "share": 0.0903,
+   "count": 144,
+   "low": 0.0535,
+   "high": 0.1483
+  }
+ },
+ "top": {
+  "at_least": 0.9,
+  "planet_share": {
+   "share": 0.9,
+   "count": 50,
+   "low": 0.7864,
+   "high": 0.9565
+  },
+  "planets_kept": {
+   "share": 0.3237,
+   "count": 139,
+   "low": 0.2516,
+   "high": 0.4054
+  }
+ },
+ "faint": {
+  "signals": 12,
+  "planets": 9,
+  "in_top": {
+   "share": 0.8333,
+   "count": 6,
+   "low": 0.4365,
+   "high": 0.9699
+  }
+ },
+ "extra_false_positives_in_top": {
+  "share": 0.0113,
+  "count": 266,
+  "low": 0.0038,
+  "high": 0.0326
+ },
+ "planets_found_by_search": {
+  "share": 0.9137,
+  "count": 139,
+  "low": 0.8552,
+  "high": 0.9499
+ },
+ "candidates": {
+  "undecided": 4389,
+  "with_2_minute_data": 3721,
+  "already_published": 158,
+  "published_in_top": {
+   "share": 0.2987,
+   "count": 154,
+   "low": 0.232,
+   "high": 0.3752
+  },
+  "noted_as_binary_or_neighbour": 114,
+  "noted_in_top": {
+   "share": 0.0526,
+   "count": 114,
+   "low": 0.0243,
+   "high": 0.1101
+  },
+  "rest": 3449,
+  "rest_in_top": {
+   "share": 0.1105,
+   "count": 3449,
+   "low": 0.1004,
+   "high": 0.1214
+  },
+  "ranked": 2889,
+  "ranked_top": 381,
+  "faint": 112
+ }
+}
